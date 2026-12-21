@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 📦 Releases / 下载安装包
+    url: https://github.com/Thauma109/HermesBot/releases/latest
+    about: Grab Hermes Bot release installers
+  - name: 💬 Discussions / 交流与反馈
+    url: https://github.com/Thauma109/HermesBot/discussions
+    about: Ask questions and share Hermes Bot workflows

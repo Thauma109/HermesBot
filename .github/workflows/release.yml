@@ -1,0 +1,134 @@
+name: Release
+
+# Version tags publish macOS installers through a draft release.
+# electron-builder's publishing and automatic updates stay disabled.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag must match package.json version
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match package.json $version"
+            exit 1
+          fi
+      - name: Create draft release (idempotent)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "::error::release $TAG is already published; bump the version instead of re-running"
+              exit 1
+            fi
+            echo "Draft release $TAG already exists; uploading into it."
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "Hermes Bot $TAG" --generate-notes
+          fi
+
+  build:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Build macOS installers
+        shell: bash
+        env:
+          # Optional signing. Empty secrets → unsigned build.
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if [ -z "$CSC_LINK" ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          if [ "$RUNNER_OS" = "macOS" ] && [ -n "$APPLE_API_KEY_P8" ] && [ -n "$APPLE_API_KEY_ID" ] && [ -n "$APPLE_API_ISSUER" ]; then
+            KEY_FILE="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+            export APPLE_API_KEY="$KEY_FILE"
+            trap 'rm -f "$KEY_FILE"' EXIT
+          fi
+          npx electron-builder --config electron-builder.config.cjs --mac --publish never
+      - name: Upload installers to the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=()
+          for suffix in {arm64,x64}.{dmg,zip}; do
+            source="release/Hermes Bot-${TAG#v}-$suffix"
+            if [ ! -s "$source" ]; then
+              echo "::error::missing or empty installer $source"
+              exit 1
+            fi
+            # Use stable names so GitHub doesn't rewrite spaces on upload.
+            file="release/Hermes-Bot-${TAG#v}-$suffix"
+            mv "$source" "$file"
+            files+=("$file")
+          done
+          (cd release && shasum -a 256 "${files[@]#release/}" > SHA256SUMS.txt)
+          if [ ! -s release/SHA256SUMS.txt ]; then
+            echo "::error::missing or empty release/SHA256SUMS.txt"
+            exit 1
+          fi
+          files+=("release/SHA256SUMS.txt")
+          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != "true" ]; then
+            echo "::error::release $TAG is no longer a draft"
+            exit 1
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the draft has both macOS architectures and checksums, then publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq 'select(.isDraft) | .assets[] | select(.state == "uploaded" and .size > 0) | .name')"
+          for suffix in {arm64,x64}.{dmg,zip}; do
+            name="Hermes-Bot-${TAG#v}-$suffix"
+            if ! grep -Fxq "$name" <<<"$assets"; then
+              echo "::error::expected draft $TAG with uploaded asset $name"
+              exit 1
+            fi
+          done
+          if ! grep -Fxq "SHA256SUMS.txt" <<<"$assets"; then
+            echo "::error::expected draft $TAG with uploaded asset SHA256SUMS.txt"
+            exit 1
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

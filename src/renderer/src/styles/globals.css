@@ -1,0 +1,552 @@
+@import 'tailwindcss';
+
+/* Keep only the Latin Inter Variable subset as fallback for Linux/Latin; macOS and Windows resolve system fonts first. */
+@font-face {
+  font-family: 'Inter Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+/*
+ * Hermes Bot design tokens (aligned with DeepSeek-Bot's light --bt-* system).
+ * Light, quiet UI: soft neutral canvas, white surfaces, hairline borders,
+ * a single iris accent, and semantic status colors.
+ */
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Inter Variable', ui-sans-serif, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+
+  /* Type scale additions (13px UI text, 11px captions) */
+  --text-ui: 0.875rem;
+  --text-ui--line-height: 1.375rem;
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1rem;
+
+  /* Neutrals (aligned with OpenMausBot Daylight) */
+  --color-canvas: #f5f5f5;
+  --color-panel: #f5f5f5;
+  --color-main: #fcfcfc;
+  --color-composer: #fcfcfc;
+  --color-raised: #ebebeb;
+  --color-composer-hover: color-mix(in srgb, var(--color-composer), var(--color-ink) 7%);
+  --color-bubble: #efefef;
+  --color-bubble-user: #1c1c1c;
+  --color-bubble-user-ink: #ffffff;
+  --color-hover: rgb(28 28 28 / 0.06);
+  --color-active: rgb(28 28 28 / 0.09);
+  --color-surface: #ffffff;
+  --color-surface-hover: rgb(28 28 28 / 0.06);
+  --color-sunken: #e9e9e9;
+  --color-control: #e3e3e3;
+  --color-line: rgb(28 28 28 / 0.08);
+  --color-line-strong: rgb(28 28 28 / 0.14);
+  --color-ink: #1c1c1c;
+  --color-ink-secondary: rgb(28 28 28 / 0.68);
+  --color-ink-muted: rgb(28 28 28 / 0.56);
+  --color-ink-faint: rgb(28 28 28 / 0.34);
+
+  /* Accent — Grok Bot Sand blue */
+  --color-accent-50: #eff6ff;
+  --color-accent-100: #dbeafe;
+  --color-accent-200: #bfdbfe;
+  --color-accent-300: #93c5fd;
+  --color-accent-400: #4d9bff;
+  --color-accent-500: #1e86fc;
+  --color-accent-600: #1680f3;
+  --color-accent-700: #126fd4;
+
+  /* Status — Grok Bot Sand status palette */
+  --color-status-online: #14c16f;
+  --color-status-busy: #1e86fc;
+  --color-status-attention: #f59312;
+  --color-status-attention-dot: #eab308;
+  --color-status-offline: #959595;
+  --color-status-error: #e72e3b;
+  /* Darker status inks for text on tinted backgrounds (AA contrast) */
+  --color-status-online-ink: #17784f;
+  --color-status-busy-ink: #1d4ed8;
+  --color-status-attention-ink: #95620a;
+  --color-status-offline-ink: #6b6b75;
+  --color-status-error-ink: #c32f37;
+
+  /* Elevation — aligned with OpenMausBot Daylight */
+  --shadow-hairline: 0 0 0 1px rgb(28 28 28 / 0.05);
+  --shadow-soft: 0 1px 2px rgb(0 0 0 / 0.04);
+  --shadow-composer: 0 2px 8px -1px rgb(0 0 0 / 0.05), 0 1px 2px rgb(0 0 0 / 0.03), 0 0 0 1px rgb(28 28 28 / 0.04);
+  --shadow-float: 0 4px 12px -1px rgb(28 28 28 / 0.08), 0 2px 4px -2px rgb(28 28 28 / 0.06);
+  --shadow-card: 0 2px 8px -1px rgb(0 0 0 / 0.05), 0 1px 2px rgb(0 0 0 / 0.03);
+  --shadow-pop: 0 10px 20px -3px rgb(28 28 28 / 0.10), 0 4px 6px -4px rgb(28 28 28 / 0.10);
+  --shadow-toast: 0 8px 28px rgb(0 0 0 / 0.14);
+  --shadow-dialog: 0 24px 64px -16px rgb(28 28 28 / 0.28), 0 2px 8px rgb(28 28 28 / 0.06);
+
+  /* Motion — springs sampled into CSS linear() (ω / ζ in comments).
+     Shapes (size, position, scale) move on springs; colors and opacity use
+     short fixed durations: .12s hover, .16s exit, .22s veil. */
+  --ease-spring-shape: linear(0, 0.051, 0.169, 0.315, 0.464, 0.6, 0.716, 0.81, 0.882, 0.935, 0.972, 0.996, 1.01, 1.017, 1.02, 1.019, 1.017, 1.015, 1.012, 1.009, 1.006, 1.004, 1.003, 1.002, 1); /* ω=20 ζ=.78 ≈420ms */
+  --ease-spring-tap: linear(0, 0.054, 0.178, 0.328, 0.478, 0.614, 0.728, 0.819, 0.887, 0.937, 0.971, 0.993, 1.006, 1.012, 1.015, 1.015, 1.013, 1.011, 1.009, 1.007, 1.005, 1.003, 1.002, 1.001, 1); /* ω=30 ζ=.8 ≈290ms */
+  --ease-spring-pop: linear(0, 0.07, 0.239, 0.453, 0.669, 0.858, 1.004, 1.103, 1.156, 1.171, 1.159, 1.13, 1.093, 1.057, 1.024, 0.999, 0.982, 0.973, 0.971, 0.973, 0.978, 0.984, 0.99, 0.996, 1); /* ω=22.4 ζ=.49 ≈430ms */
+  --ease-spring-glide: linear(0, 0.06, 0.188, 0.332, 0.469, 0.587, 0.685, 0.763, 0.824, 0.87, 0.905, 0.931, 0.95, 0.964, 0.974, 0.981, 0.987, 0.991, 0.993, 0.995, 0.997, 0.998, 0.998, 0.999, 1); /* ω=31.6 ζ=1 ≈300ms */
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  --animate-fade-in: fade-in 220ms ease-out;
+  --animate-veil-in: veil-in 220ms ease-out both;
+  --animate-pop-in: pop-drop 290ms var(--ease-spring-tap), veil-in 140ms ease-out;
+  --animate-pop-drop: pop-drop 290ms var(--ease-spring-tap), veil-in 140ms ease-out;
+  --animate-pop-lift: pop-lift 290ms var(--ease-spring-tap), veil-in 140ms ease-out;
+  --animate-pop-out: pop-out 120ms var(--ease-exit) forwards;
+  --animate-dialog-rise: dialog-rise 420ms var(--ease-spring-shape), veil-in 200ms ease-out;
+  --animate-dialog-sink: dialog-sink 160ms var(--ease-exit) forwards;
+  --animate-scrim-in: fade-in 220ms ease-out;
+  --animate-scrim-out: fade-out 160ms ease-in forwards;
+  --animate-palette-in: palette-in 420ms var(--ease-spring-shape), veil-in 200ms ease-out;
+  --animate-toast-in: toast-in 420ms var(--ease-spring-shape), veil-in 200ms ease-out;
+  --animate-step-in: step-in 420ms var(--ease-spring-shape) both, veil-in 220ms ease-out both;
+  --animate-mark-pop: mark-pop 430ms var(--ease-spring-pop) both;
+  --animate-typing: typing 1.2s ease-in-out infinite;
+  --animate-shimmer: shimmer 1.6s ease-in-out infinite;
+
+  /* Keyframes animate transform/opacity only; positioned elements use the
+     independent translate property, so the two never fight. */
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes fade-out {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes veil-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes pop-drop {
+    from {
+      transform: translateY(-4px) scale(0.96);
+    }
+  }
+  @keyframes pop-lift {
+    from {
+      transform: translateY(4px) scale(0.96);
+    }
+  }
+  @keyframes pop-out {
+    to {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+  }
+  @keyframes dialog-rise {
+    from {
+      transform: translateY(12px) scale(0.96);
+    }
+  }
+  @keyframes dialog-sink {
+    to {
+      opacity: 0;
+      transform: translateY(6px) scale(0.975);
+    }
+  }
+  @keyframes palette-in {
+    from {
+      transform: translateY(-10px) scale(0.96);
+    }
+  }
+  @keyframes toast-in {
+    from {
+      transform: translateY(16px) scale(0.94);
+    }
+  }
+  @keyframes step-in {
+    from {
+      transform: translateY(10px) scale(0.97);
+    }
+  }
+  @keyframes mark-pop {
+    from {
+      transform: scale(0.72);
+      opacity: 0.4;
+    }
+  }
+  @keyframes typing {
+    0%,
+    60%,
+    100% {
+      opacity: 0.3;
+      transform: translateY(0);
+    }
+    30% {
+      opacity: 1;
+      transform: translateY(-2px);
+    }
+  }
+  @keyframes shimmer {
+    0%,
+    100% {
+      opacity: 0.56;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-canvas font-sans text-ui text-ink antialiased;
+    overflow: hidden;
+  }
+
+  ::selection {
+    background: var(--color-accent-100);
+  }
+
+  :focus-visible {
+    outline: none;
+  }
+
+  [data-theme='dark'] .hermes-face[data-color='black'][data-eye='auto'] {
+    filter: invert(1);
+  }
+
+  .hermes-face {
+    /* Clicks stay with the stationary button, including while airborne. */
+    pointer-events: none;
+    display: block;
+    flex: none;
+    user-select: none;
+  }
+
+  :is(button, a[href], select, summary, [role='button'], [role='menuitem'], [role='option']) {
+    cursor: pointer;
+
+    &:is(:disabled, [aria-disabled='true'], [data-disabled]) {
+      cursor: default;
+    }
+  }
+
+  /* Quiet, thin scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+}
+
+/*
+ * Interaction states shared by every control: hover tints in .12s, a press
+ * scales on the tap spring (.96 for text buttons, .9 for icon buttons), and
+ * disabled controls neither tint nor press.
+ */
+@utility press {
+  transition:
+    scale 290ms var(--ease-spring-tap),
+    background-color 0.12s ease,
+    color 0.12s ease,
+    border-color 0.12s ease,
+    box-shadow 0.12s ease,
+    opacity 0.12s ease;
+  &:active:not(:disabled):not([aria-disabled='true']) {
+    scale: 0.96;
+  }
+}
+
+@utility press-icon {
+  transition:
+    scale 290ms var(--ease-spring-tap),
+    background-color 0.12s ease,
+    color 0.12s ease,
+    opacity 0.12s ease;
+  &:active:not(:disabled):not([aria-disabled='true']) {
+    scale: 0.9;
+  }
+}
+
+/* Text that is being worked on: GPU-composited opacity pulse across the ink-muted to ink range. */
+@utility shimmer-text {
+  color: var(--color-ink);
+  will-change: opacity;
+  animation: var(--animate-shimmer);
+}
+
+@utility chat-text {
+  unicode-bidi: plaintext;
+}
+
+.compression-glyph {
+  display: inline-grid;
+  place-items: center;
+
+  & > span {
+    grid-area: 1 / 1;
+    width: var(--bar-width);
+    height: 1.5px;
+    border-radius: 999px;
+    background-color: currentColor;
+    transform: translateY(var(--bar-rest-y));
+  }
+
+  & > :nth-child(1) {
+    --bar-width: 88%;
+    --bar-rest-y: -4px;
+    --bar-packed-y: -2.5px;
+    --bar-packed-scale: 0.6;
+    opacity: 0.62;
+  }
+
+  & > :nth-child(2) {
+    --bar-width: 70%;
+    --bar-rest-y: 0px;
+    --bar-packed-y: 0px;
+    --bar-packed-scale: 0.75;
+    opacity: 0.8;
+  }
+
+  & > :nth-child(3) {
+    --bar-width: 53%;
+    --bar-rest-y: 4px;
+    --bar-packed-y: 2.5px;
+    --bar-packed-scale: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .compression-glyph-motion > span {
+    animation: compress-lines 1.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+}
+
+@keyframes compress-lines {
+  0%, 14%, 100% {
+    transform: translateY(var(--bar-rest-y)) scaleX(1);
+  }
+
+  50%, 70% {
+    transform: translateY(var(--bar-packed-y)) scaleX(var(--bar-packed-scale));
+  }
+}
+
+.composer-action {
+  color: var(--send-ink, var(--color-main));
+  background-color: var(--send-fill, var(--color-ink));
+}
+
+.composer-action:hover:enabled {
+  background-color: var(--send-hover, light-dark(#363636, #dbdbdb));
+}
+
+.composer-action:disabled {
+  color: var(--send-disabled-ink, color-mix(in srgb, var(--color-ink) 30%, transparent));
+  background-color: var(--send-disabled, light-dark(#1c1c1c26, #f5f5f521));
+}
+
+:root:not([data-theme='dark']) .composer-shell:not(:hover, :focus-within) {
+  --tw-ring-color: transparent;
+}
+
+@utility card-surface {
+  border-radius: 14px;
+  border: 0.5px solid color-mix(in srgb, var(--color-ink) 9%, transparent);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-soft);
+}
+
+@utility input-surface {
+  border-radius: 8px;
+  border: 0.5px solid color-mix(in srgb, var(--color-ink) 12%, transparent);
+  background-color: var(--color-main);
+  color: var(--color-ink);
+  outline: none;
+}
+
+/* Electron window chrome helpers (no-ops in a regular browser). */
+@utility drag-region {
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+
+@utility no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --hermes-face-contrast-ink: #000000;
+  }
+}
+
+/* Dark theme: same token names, re-pointed. `dark:` variant follows data-theme. */
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --color-canvas: #0e0e0e;
+  --color-panel: #0e0e0e;
+  --color-main: #121212;
+  --color-composer: #1f1f1f;
+  --color-raised: #202020;
+  --color-bubble: #1b1b1b;
+  --color-bubble-user: #3b3b3b;
+  --color-bubble-user-ink: #f5f5f5;
+  --color-hover: rgb(245 245 245 / 0.06);
+  --color-active: rgb(245 245 245 / 0.08);
+  --color-surface: #1f1f1f;
+  --color-surface-hover: rgb(245 245 245 / 0.06);
+  --color-sunken: #1b1b1b;
+  --color-control: #282828;
+  --color-line: rgb(245 245 245 / 0.08);
+  --color-line-strong: #383838;
+  --color-ink: #f5f5f5;
+  --color-ink-secondary: rgb(245 245 245 / 0.66);
+  --color-ink-muted: rgb(245 245 245 / 0.57);
+  --color-ink-faint: rgb(245 245 245 / 0.34);
+  --color-accent-50: rgb(16 132 254 / 0.14);
+  --color-accent-100: rgb(16 132 254 / 0.24);
+  --color-status-online-ink: #38d591;
+  --color-status-busy-ink: #7fc0ff;
+  --color-status-attention-ink: #ff9800;
+  --color-status-offline-ink: #959595;
+  --color-status-error-ink: #ff5667;
+  --shadow-hairline: 0 0 0 1px rgb(255 255 255 / 0.05);
+  --shadow-composer: 0 2px 10px -1px rgb(0 0 0 / 0.35), 0 0 0 0.5px rgb(245 245 245 / 0.08);
+  --shadow-float: 0 2px 10px -1px rgb(0 0 0 / 0.5), 0 0 0 0.5px rgb(255 255 255 / 0.06);
+  --shadow-card: 0 2px 10px -1px rgb(0 0 0 / 0.45);
+  --shadow-pop: 0 14px 32px -10px rgb(0 0 0 / 0.7), 0 2px 8px rgb(0 0 0 / 0.35);
+  --shadow-dialog: 0 24px 64px -16px rgb(0 0 0 / 0.65), 0 0 0 0.5px rgb(245 245 245 / 0.10);
+}
+
+:root[data-theme='dark'] .card-surface {
+  background-color: var(--color-surface);
+}
+
+/* Soft top scroll scrim without nested backdrop-filter compositing flicker over animated faces. */
+.chat-top-fade::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    var(--color-main) 0%,
+    color-mix(in srgb, var(--color-main) 88%, transparent) 62%,
+    transparent 100%
+  );
+}
+
+[data-settings-look] {
+  --settings-edge: color-mix(in srgb, var(--color-ink) 10%, transparent);
+  --switch-on: var(--color-ink);
+  --switch-knob-on: var(--color-main);
+  --switch-outline: color-mix(in srgb, var(--color-ink) 45%, transparent);
+}
+
+:root[data-theme='dark'] [data-settings-look] {
+  --settings-edge: color-mix(in srgb, var(--color-ink) 9%, transparent);
+  --switch-outline: color-mix(in srgb, var(--color-ink) 40%, transparent);
+}
+
+.chat-md > * + * {
+  margin-top: 10px;
+}
+
+.chat-md > * + .md-heading {
+  margin-top: 18px;
+}
+
+.chat-md > .md-heading:first-child {
+  margin-top: 0;
+}
+
+.chat-md :is(p, li, blockquote) {
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+/* Face fills can be close to the text contrast limit. Keep the structural
+   cues (quote rule, strike and monospace) without diluting their ink. */
+[data-face-bubble] .chat-md :is(blockquote, del, span.line-through) {
+  opacity: 1;
+}
+
+[data-face-bubble] .chat-md code:not(pre code) {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
+}
+
+.chat-md :is(strong, b) {
+  font-weight: 600;
+}
+
+/* RenderMath owns the scrollport. Keep KaTeX's vertical margins inside it
+   so subscripts and CJK annotations can paint outside the formula line box. */
+.chat-md .katex-display {
+  width: max-content;
+  min-width: 100%;
+}
+
+::highlight(search-result-text) {
+  background-color: color-mix(in srgb, var(--color-accent-500) 26%, transparent);
+  color: inherit;
+}
+
+@keyframes search-flash {
+  0%,
+  25% {
+    background-color: color-mix(in srgb, var(--color-accent-500) 14%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hermes-status-dot {
+    animation: hermes-status-breathe 3.2s ease-in-out infinite;
+  }
+  @keyframes hermes-status-breathe {
+    0%, 100% { scale: 1; }
+    50% { scale: 1.13; }
+  }
+}
+
+[data-panel-resizing],
+[data-panel-resizing] * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+[data-panel-resizing] ::selection {
+  background: transparent;
+}
+
+.chat-resizable-image {
+  max-height: 18rem;
+}
+
+[data-image-sized] > .chat-resizable-image {
+  width: 100%;
+  max-height: none;
+}

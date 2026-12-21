@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      package_macos:
+        description: '验证通过后额外运行 macOS 测试并打包（消耗额外额度，不签名、不发布）'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, test & bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  package:
+    name: Package (macOS)
+    if: inputs.package_macos
+    needs: verify
+    runs-on: macos-latest
+    env:
+      # No signing in CI checks; release.yml signs when secrets exist.
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npx electron-vite build
+      - name: Build installers (no publish)
+        run: npx electron-builder --config electron-builder.config.cjs --mac --publish never
+      - name: Check the installers exist
+        shell: bash
+        run: |
+          compgen -G 'release/*.dmg'
+          compgen -G 'release/*.zip'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hermes-bot-macos-latest
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.blockmap
