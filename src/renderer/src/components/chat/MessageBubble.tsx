@@ -11,6 +11,7 @@ import { canSendFromAccount } from '@/lib/selectors'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { useBotStore } from '@/store/botStore'
+import { usePrefsStore } from '@/store/prefsStore'
 import { hermesLoginVersion, onHermesLoginChange } from '@/store/hermesLogin'
 import { ConfigRetry } from './ConfigRetry'
 import { dashboardTextError, hermesReplayText } from '@/store/hermesMessageText'
@@ -20,6 +21,7 @@ import { ArkExportDocSvg } from '@/components/ui/ArkGlyphs'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/Menu'
 import { chatSearchOffsets } from './hermesChatPresentation'
 import { longMessagePreview } from './longMessagePreview'
+import { hasIntelligentUiFence } from './markdownRenderer'
 import { MarkdownText } from './MarkdownText'
 import { MediaPreview, UserAttachmentItem } from './MediaPreview'
 import type { NativeDocumentTarget } from './NativeDocumentDialog'
@@ -547,6 +549,16 @@ export const MessageBubble = memo(function MessageBubble({
     !(allImagesRestored && file.mimeType.startsWith('image/')) && !media.some(part => part.name === file.name)) : message.attachments
   const mediaPreview = media.length > 0 && <MediaPreview parts={media} accountId={message.accountId} onOpenDoc={openDocument}
     resizable={hermes} sessionId={hermes ? botActiveSessionId : undefined} messageId={message.id} alignEnd={mine} />
+  const hermesIntelligentUiEnabled = usePrefsStore((s) => s.hermesIntelligentUiEnabled)
+  const intelligentUiActive = Boolean(!mine && hermesIntelligentUiEnabled)
+  const hasIntelligentUi = intelligentUiActive && hasIntelligentUiFence(message.text)
+  const onSendIntelligentUiPrompt = useCallback(
+    (prompt: string) => {
+      if (!prompt.trim() || !canWriteGateway) return
+      void useBotStore.getState().sendMessage(message.botId, prompt, undefined, true)
+    },
+    [message.botId, canWriteGateway]
+  )
   const fullText = (
     <MarkdownText
       text={message.text}
@@ -555,6 +567,8 @@ export const MessageBubble = memo(function MessageBubble({
       contrastBubble={Boolean(mine && message.delivery !== 'failed' && (!userStyle || Boolean(userStyle.color)))}
       suppressWorkspaceImages={media.length > 0}
       onFileLinkClick={onFileLinkClick}
+      intelligentUi={intelligentUiActive}
+      onSendPrompt={canWriteGateway ? onSendIntelligentUiPrompt : undefined}
     />
   )
   const canSpeak = Boolean(onToggleSpeech && message.role === 'bot' && !isBotRelay && message.text.trim())
@@ -813,7 +827,7 @@ export const MessageBubble = memo(function MessageBubble({
         </div>
       ) : message.text && (!isBotRelay || relayExpanded) && (
         <div className={cn('relative flex w-full flex-col', mine ? 'items-end' : 'items-start')}>
-        <div className={cn('relative max-w-[min(78%,calc(100%-64px))]', !mine && hermes && 'max-w-[min(88%,690px)]')}>
+        <div className={cn('relative max-w-[min(78%,calc(100%-64px))]', !mine && hermes && 'max-w-[min(88%,690px)]', hasIntelligentUi && 'w-full max-w-[min(92%,720px)]')}>
           {midRunAnchor === 'bubble' && messageMenu}
         <div
           data-bot-relay={isBotRelay ? 'true' : undefined}

@@ -443,6 +443,7 @@ export function ShareConversationDialog({
 
   const platform = getPlatform(bot.platformId)
   const locale = usePrefsStore((s) => s.locale)
+  const intelligentUiEnabled = usePrefsStore((s) => s.hermesIntelligentUiEnabled)
   const isCurrentShare = () => {
     if (!activeSelection || currentShare.current !== activeSelection.id) return false
     const state = useBotStore.getState()
@@ -567,7 +568,7 @@ export function ShareConversationDialog({
                             : 'max-w-[86%] rounded-2xl bg-surface px-3.5 py-2.5 text-[13px] leading-5 text-ink ring-1 ring-line/60'
                         }
                       >
-                        {mine ? m.text : <MarkdownText text={m.text} />}
+                        {mine ? m.text : <MarkdownText text={m.text} intelligentUi={intelligentUiEnabled} />}
                       </div>
                     )}
                   </div>

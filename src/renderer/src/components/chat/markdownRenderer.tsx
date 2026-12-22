@@ -12,6 +12,8 @@ import {
 } from '@shared/hermesChatImages'
 import { cn } from '@/lib/cn'
 import { t } from '@/lib/i18n'
+import { IntelligentUiBlock } from '@/components/iui/IntelligentUiBlock'
+import { IntelligentUiHtmlFrame } from '@/components/iui/IntelligentUiHtmlFrame'
 import {
   ChatFileDownload,
   ChatMarkdownImage,
@@ -439,8 +441,24 @@ function splitTableCells(line: string): string[] {
   return cells
 }
 
+export function isIntelligentUiNativeLang(lang: string): boolean {
+  const lower = lang.trim().toLowerCase()
+  return lower === 'iui' || lower === 'intelligent-ui'
+}
+
+export function isIntelligentUiHtmlLang(lang: string): boolean {
+  const lower = lang.trim().toLowerCase()
+  return lower === 'iui-html' || lower === 'intelligent-ui-html'
+}
+
+const INTELLIGENT_UI_FENCE_RE = /^[ \t]*(?:`{3,}|~{3,})[ \t]*(?:iui(?:-html)?|intelligent-ui(?:-html)?)(?:[ \t]|$)/im
+
+export function hasIntelligentUiFence(text: string): boolean {
+  return Boolean(text && INTELLIGENT_UI_FENCE_RE.test(text))
+}
+
 type ParsedBlock =
-  | { type: 'code'; key: string; signature: string; lang: string; code: string }
+  | { type: 'code'; key: string; signature: string; lang: string; code: string; closed: boolean }
   | { type: 'study-file'; key: string; signature: string; source: string; name: string; messageId: string }
   | { type: 'gateway-file'; key: string; signature: string; source: string; name: string }
   | { type: 'workspace-file'; key: string; signature: string; source: string; name: string }
@@ -568,7 +586,7 @@ function parseMarkdownBlocksFrom(
       const closed = i < lines.length
       if (closed) i += 1
       const code = codeLines.join('\n')
-      blocks.push({ type: 'code', key: `code-${block++}`, signature: `code:${lang}:${code}`, lang, code })
+      blocks.push({ type: 'code', key: `code-${block++}`, signature: `code:${lang}:${closed ? '1' : '0'}:${code}`, lang, code, closed })
       if (closed) markSafe(i)
       continue
     }
@@ -936,6 +954,8 @@ const MarkdownTableRow = memo(function MarkdownTableRow({
 
 interface BlockViewProps extends InlineRenderOptions {
   block: ParsedBlock
+  intelligentUi?: boolean
+  onSendPrompt?: (prompt: string) => void
 }
 
 export const MarkdownBlockView = memo(function MarkdownBlockView({
@@ -944,13 +964,21 @@ export const MarkdownBlockView = memo(function MarkdownBlockView({
   suppressWorkspaceImages,
   onLinkClick,
   renderHermesImages,
-  contrastBubble
+  contrastBubble,
+  intelligentUi = false,
+  onSendPrompt
 }: BlockViewProps) {
   const inline = (s: string, key: string) =>
     renderInline(s, key, onFileLinkClick, suppressWorkspaceImages, onLinkClick, renderHermesImages, false, contrastBubble)
 
   switch (block.type) {
     case 'code':
+      if (intelligentUi && isIntelligentUiNativeLang(block.lang)) {
+        return <IntelligentUiBlock code={block.code} closed={block.closed} onSendPrompt={onSendPrompt} />
+      }
+      if (intelligentUi && isIntelligentUiHtmlLang(block.lang)) {
+        return <IntelligentUiHtmlFrame code={block.code} closed={block.closed} onSendPrompt={onSendPrompt} />
+      }
       return <CodeBlock lang={block.lang} code={block.code} />
     case 'study-file':
       return <ChatFileDownload source={block.source} name={block.name} messageId={block.messageId} />
@@ -1070,5 +1098,7 @@ export const MarkdownBlockView = memo(function MarkdownBlockView({
   prev.suppressWorkspaceImages === next.suppressWorkspaceImages &&
   prev.onLinkClick === next.onLinkClick &&
   prev.renderHermesImages === next.renderHermesImages &&
-  prev.contrastBubble === next.contrastBubble
+  prev.contrastBubble === next.contrastBubble &&
+  prev.intelligentUi === next.intelligentUi &&
+  prev.onSendPrompt === next.onSendPrompt
 )

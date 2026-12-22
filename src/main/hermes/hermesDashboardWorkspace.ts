@@ -30,6 +30,7 @@ import {
   dashboardManagedFileData,
   dashboardManagedPreviewData,
   dashboardRequest,
+  dashboardRequestDetail,
   dashboardText,
   dashboardVoiceFallbackError,
   dashboardWorkspaceWrite,
@@ -728,7 +729,7 @@ export async function handleWorkspaceAdminRpc(
       if (!name || /[\x00-\x1f\x7f]/.test(name)) throw new DashboardError('Skill 名称无效')
       const query = new URLSearchParams({ name, profile })
       const res = await ctx.onDashboard(id, (base, token) =>
-        dashboardGet(base, token, `/api/skills/content?${query}`)
+        dashboardRequestDetail(base, token, `/api/skills/content?${query}`, 'GET')
       )
       return {
         name: str(res.name) || name,
@@ -739,10 +740,13 @@ export async function handleWorkspaceAdminRpc(
     case 'saveSkillContent': {
       const name = str(req.name).trim()
       if (!name || /[\x00-\x1f\x7f]/.test(name)) throw new DashboardError('Skill 名称无效')
-      const res = await ctx.writeProfile(id, '/api/skills/content', 'PUT', {
-        name,
-        content: typeof req.content === 'string' ? req.content : ''
-      })
+      const res = await ctx.onDashboard(id, (base, token) =>
+        dashboardRequestDetail(base, token, `/api/skills/content?${pq}`, 'PUT', {
+          name,
+          content: typeof req.content === 'string' ? req.content : '',
+          profile
+        })
+      )
       assertWorkspaceWriteOk(res, '保存 Skill 内容失败')
       return res
     }
@@ -751,21 +755,27 @@ export async function handleWorkspaceAdminRpc(
       if (!name || /[\x00-\x1f\x7f]/.test(name)) throw new DashboardError('Skill 名称无效')
       const content = typeof req.content === 'string' ? req.content : ''
       if (!content.trim()) throw new DashboardError('请填写 Skill 名称和 SKILL.md 内容')
-      const res = await ctx.writeProfile(id, '/api/skills', 'POST', {
-        name,
-        content,
-        ...(req.category?.trim() ? { category: req.category.trim() } : {})
-      })
+      const res = await ctx.onDashboard(id, (base, token) =>
+        dashboardRequestDetail(base, token, `/api/skills?${pq}`, 'POST', {
+          name,
+          content,
+          ...(req.category?.trim() ? { category: req.category.trim() } : {}),
+          profile
+        })
+      )
       assertWorkspaceWriteOk(res, '创建 Skill 失败')
       return res
     }
     case 'lockSkill': {
       const name = str(req.name).trim()
       if (!name || /[\x00-\x1f\x7f]/.test(name)) throw new DashboardError('Skill 名称无效')
-      const res = await ctx.writeProfile(id, '/api/skills/lock', 'PUT', {
-        name,
-        locked: Boolean(req.locked)
-      })
+      const res = await ctx.onDashboard(id, (base, token) =>
+        dashboardRequestDetail(base, token, `/api/skills/lock?${pq}`, 'PUT', {
+          name,
+          locked: Boolean(req.locked),
+          profile
+        })
+      )
       assertWorkspaceWriteOk(res, '更新 Skill 锁定状态失败')
       return res
     }

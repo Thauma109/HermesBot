@@ -129,6 +129,10 @@ vi.mock('electron', () => ({
   },
   nativeTheme: { shouldUseDarkColors: false },
   powerMonitor: { on: vi.fn() },
+  protocol: {
+    registerSchemesAsPrivileged: vi.fn(),
+    handle: vi.fn()
+  },
   shell: { openExternal: vi.fn() },
   safeStorage: {
     isEncryptionAvailable: () => true,
@@ -213,11 +217,29 @@ describe('main/index.ts security, download cleanup, and macOS fullscreen close h
     expect(checkHandler!(mock.windows[0]!.webContentsEmitter, 'media', 'file://', { mediaType: 'audio', isMainFrame: true })).toBe(true)
   })
 
-  it('blocks subframe navigations via will-frame-navigate', () => {
+  it('blocks subframe navigations via will-frame-navigate except the dedicated hermes-iui sandbox shell', () => {
     const win = mock.windows[0]!
     const preventDefault = vi.fn()
     win.webContentsEmitter.emit('will-frame-navigate', { preventDefault })
     expect(preventDefault).toHaveBeenCalledOnce()
+
+    // Non-sandbox URLs and main-frame navigations remain blocked
+    const preventExternal = vi.fn()
+    win.webContentsEmitter.emit('will-frame-navigate', { preventDefault: preventExternal, isMainFrame: false, url: 'https://example.com' })
+    expect(preventExternal).toHaveBeenCalledOnce()
+
+    const preventMain = vi.fn()
+    win.webContentsEmitter.emit('will-frame-navigate', { preventDefault: preventMain, isMainFrame: true, url: 'hermes-iui://sandbox/frame#a' })
+    expect(preventMain).toHaveBeenCalledOnce()
+
+    const preventBadPath = vi.fn()
+    win.webContentsEmitter.emit('will-frame-navigate', { preventDefault: preventBadPath, isMainFrame: false, url: 'hermes-iui://sandbox/other' })
+    expect(preventBadPath).toHaveBeenCalledOnce()
+
+    // Exact sandbox frame shell in a subframe is permitted
+    const allowSandbox = vi.fn()
+    win.webContentsEmitter.emit('will-frame-navigate', { preventDefault: allowSandbox, isMainFrame: false, url: 'hermes-iui://sandbox/frame#iui-1' })
+    expect(allowSandbox).not.toHaveBeenCalled()
   })
 
   it('sanitizes download filenames against ., .., control chars, and path traversal', () => {

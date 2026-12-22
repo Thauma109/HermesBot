@@ -31,6 +31,8 @@ export interface PrefsState {
   hermesModelPickerEnabled: boolean
   hermesNotificationsEnabled: boolean
   setHermesNotificationsEnabled: (enabled: boolean) => void
+  hermesIntelligentUiEnabled: boolean
+  setHermesIntelligentUiEnabled: (enabled: boolean) => void
   disabledHermesModels: Record<string, boolean>
   pendingHermesReasoning: Record<string, HermesReasoningEffort>
   reasoningWrites: Record<string, { version: number; superseded: boolean }>
@@ -60,6 +62,7 @@ type PersistedPrefs = Pick<
   | 'locale'
   | 'hermesModelPickerEnabled'
   | 'hermesNotificationsEnabled'
+  | 'hermesIntelligentUiEnabled'
   | 'disabledHermesModels'
   | 'pendingHermesReasoning'
   | 'hiddenHermesMessages'
@@ -104,6 +107,8 @@ export const usePrefsStore = create<PrefsState>()(
       hermesModelPickerEnabled: true,
       hermesNotificationsEnabled: true,
       setHermesNotificationsEnabled: hermesNotificationsEnabled => set({ hermesNotificationsEnabled }),
+      hermesIntelligentUiEnabled: true,
+      setHermesIntelligentUiEnabled: hermesIntelligentUiEnabled => set({ hermesIntelligentUiEnabled }),
       disabledHermesModels: {},
       hiddenHermesMessages: {},
       hermesBubblePalette: 'face',
@@ -208,6 +213,7 @@ export const usePrefsStore = create<PrefsState>()(
         locale: state.locale,
         hermesModelPickerEnabled: state.hermesModelPickerEnabled,
         hermesNotificationsEnabled: state.hermesNotificationsEnabled,
+        hermesIntelligentUiEnabled: state.hermesIntelligentUiEnabled,
         disabledHermesModels: state.disabledHermesModels,
         pendingHermesReasoning: state.pendingHermesReasoning,
         hiddenHermesMessages: state.hiddenHermesMessages,

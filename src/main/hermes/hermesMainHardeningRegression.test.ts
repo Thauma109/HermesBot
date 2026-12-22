@@ -772,6 +772,20 @@ describe('Main process hardening regressions (all 24 audit items)', () => {
       mock.pooledFetchImpl.mockResolvedValueOnce(Response.json({ success: false, message: `${req.op} rejected` }))
       await expect(dashboardRpc(req)).rejects.toThrow(`${req.op} rejected`)
     }
+
+    // Skill endpoints preserve sanitized HTTP 400/404 JSON detail from Hermes Dashboard
+    mock.pooledFetchImpl.mockResolvedValueOnce(
+      Response.json({ detail: 'Description is 222 chars; a skill description must fit the 60-char skill index.' }, { status: 400 })
+    )
+    await expect(
+      dashboardRpc({ accountId: ACC, op: 'createSkill', name: 'intelligent-ui', content: '# Skill' })
+    ).rejects.toThrow(/60-char skill index/)
+    mock.pooledFetchImpl.mockResolvedValueOnce(
+      Response.json({ detail: "Skill 'intelligent-ui' not found." }, { status: 404 })
+    )
+    await expect(
+      dashboardRpc({ accountId: ACC, op: 'getSkillContent', name: 'intelligent-ui' })
+    ).rejects.toThrow(/not found/i)
   })
 
   it.each([
