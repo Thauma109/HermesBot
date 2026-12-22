@@ -11,7 +11,7 @@ import type { ChatMessage } from '@/types'
 import { MarkdownPreview, MarkdownText } from '@/components/chat/MarkdownText'
 import { MessageBubble } from '@/components/chat/MessageBubble'
 import { hasIntelligentUiFence } from '@/components/chat/markdownRenderer'
-import { IntelligentUiSettings } from '@/components/settings/IntelligentUiSettings'
+import { filterActiveDashboardAccounts, IntelligentUiSettings } from '@/components/settings/IntelligentUiSettings'
 import { usePrefsStore } from '@/store/prefsStore'
 import { evalIuiExpression, parseIuiExpression } from './iuiEval'
 import { parseIuiDocument } from './iuiParser'
@@ -38,6 +38,10 @@ describe('Intelligent UI safe expression evaluator', () => {
     expect(evalIuiExpression(parseIuiExpression('obj.constructor'), scope)).toBeUndefined()
     expect(evalIuiExpression(parseIuiExpression('obj["constructor"]'), scope)).toBeUndefined()
     expect(evalIuiExpression(parseIuiExpression('({}).constructor.constructor("return 1")()'), scope)).toBeUndefined()
+    expect(evalIuiExpression(parseIuiExpression('obj.__lookupGetter__'), scope)).toBeUndefined()
+    expect(evalIuiExpression(parseIuiExpression('typeof obj.safe === "number" && Number.isFinite(obj.safe)'), scope)).toBe(true)
+    expect(String(evalIuiExpression(parseIuiExpression('"x".repeat(999999)'), scope)).length).toBeLessThanOrEqual(200)
+    expect(String(evalIuiExpression(parseIuiExpression('"x".padStart(999999, "0")'), scope)).length).toBeLessThanOrEqual(500)
     expect(evalIuiExpression(parseIuiExpression('obj.safe'), scope)).toBe(42)
   })
 
@@ -126,6 +130,7 @@ const runs = [
   it('renders native JSX primitives with computed state, chart SVG, diff, table, and steps', () => {
     const html = renderToStaticMarkup(createElement(IntelligentUiBlock, { code: sampleIui, closed: true }))
     expect(html).toContain('data-iui-native=""')
+    expect(html).not.toContain('Intelligent UI')
     expect(html).toContain('Bagel Recipe')
     expect(html).toContain('525 g')
     expect(html).toContain('<svg')
@@ -135,6 +140,77 @@ const runs = [
     expect(html).toContain('Seattle')
     expect(html).toContain('Portland')
     expect(html).toContain('Scale to 12 bagels')
+  })
+
+  it('tolerates LLM import/function wrappers and constants referenced by useState initializers', () => {
+    const wrapped = [
+      "import { useState } from 'react'",
+      'export default function Pricing() {',
+      '  const DEFAULT_MONTHS = 6',
+      '  const [months, setMonths] = useState(DEFAULT_MONTHS)',
+      '  const total = months * 10',
+      '  return (',
+      '    <Card title="Pricing">',
+      '      <Metric label="Total" value={`$${total}`} />',
+      '    </Card>',
+      '  )',
+      '}'
+    ].join('\n')
+    const html = renderToStaticMarkup(createElement(IntelligentUiBlock, { code: wrapped, closed: true }))
+    expect(html).toContain('Pricing')
+    expect(html).toContain('$60')
+  })
+
+  it('supports common component aliases, inline HTML formatting, TextInput, and Chart prefix', () => {
+    const code = `
+const [q, setQ] = useState("Pro")
+<Card title="Aliases">
+  <Row>
+    <Tag tone="positive">New</Tag>
+    <Stat label="MRR" value="$420" />
+  </Row>
+  <Alert title="Heads up">Check <strong>important</strong> <code>v1.1.0</code> notes.</Alert>
+  <TextInput label="Plan" value={q} placeholder="Search..." onChange={(v) => setQ(v)} />
+  <Chart type="bar" title="Cost" prefix="$" data={[{ plan: "A", cost: 10 }, { plan: "B", cost: 25 }]} series={["cost"]} />
+</Card>
+`
+    const html = renderToStaticMarkup(createElement(IntelligentUiBlock, { code, closed: true }))
+    expect(html).toContain('New')
+    expect(html).toContain('$420')
+    expect(html).toContain('<strong')
+    expect(html).toContain('<code')
+    expect(html).toContain('Search...')
+    expect(html).toContain('$25')
+  })
+
+  it('diffs CJK text at character granularity instead of replacing whole sentences', () => {
+    const html = renderToStaticMarkup(
+      createElement(IntelligentUiBlock, {
+        code: '<Diff title="中文修订" before="明天上午去上海出差。" after="明天下午去北京出差。" />',
+        closed: true
+      })
+    )
+    expect(html).toContain('<del')
+    expect(html).toContain('上</del>')
+    expect(html).toContain('下</ins>')
+    expect(html).toContain('上海</del>')
+    expect(html).toContain('北京</ins>')
+    expect(html).toContain('<span>明天</span>')
+  })
+
+  it('renders Steps pills with fixed-height centered alignment and supports initial active without onChange', () => {
+    const code = `
+<Steps active={1} items={[
+  { title: "额度预检", detail: "检查账户配额" },
+  { title: "Oracle 选型", detail: "2 OCPU · 12 GB" },
+  { title: "创建实例", detail: "完成开机" }
+]} />
+`
+    const html = renderToStaticMarkup(createElement(IntelligentUiBlock, { code, closed: true }))
+    expect(html).toContain('h-7')
+    expect(html).toContain('leading-none')
+    expect(html).toContain('2. Oracle 选型')
+    expect(html).toContain('2 / 3')
   })
 
   it('renders iui blocks inside MarkdownText only when intelligentUi is enabled', () => {
@@ -188,6 +264,17 @@ describe('Intelligent UI HTML sandbox escape hatch', () => {
     const darkDoc = buildIntelligentUiHtmlSrcDoc('<canvas></canvas>', 'iui-test', true)
     expect(darkDoc).toContain('color-scheme:dark')
     expect(darkDoc).toContain('--accent:#4d9bff')
+    expect(darkDoc).toContain('id="hermes-iui-root"')
+
+    const fullDoc = buildIntelligentUiHtmlSrcDoc(
+      '<!doctype html><html><head><style>.box{color:var(--ink)}</style></head><body><div class="box">Unwrapped</div></body></html>',
+      'iui-full',
+      false
+    )
+    expect(fullDoc).toContain('.box{color:var(--ink)}')
+    expect(fullDoc).toContain('<div class="box">Unwrapped</div>')
+    expect((fullDoc.match(/<html\b/gi) ?? []).length).toBe(1)
+    expect((fullDoc.match(/<body\b/gi) ?? []).length).toBe(1)
   })
 
   it('renders a sandboxed allow-scripts iframe without allow-same-origin once closed, and a progress state while streaming', () => {
@@ -211,9 +298,16 @@ describe('Built-in Intelligent UI skill and settings panel', () => {
   it('ships a versioned SKILL.md covering both native iui and sandboxed iui-html formats', () => {
     expect(INTELLIGENT_UI_SKILL_NAME).toBe('intelligent-ui')
     expect(extractIntelligentUiSkillVersion(INTELLIGENT_UI_SKILL_CONTENT)).toBe(INTELLIGENT_UI_SKILL_VERSION)
+    // Hermes Agent enforces SKILL_PROMPT_DESC_LIMIT = 60 on create/edit via /api/skills
+    const descMatch = /^description:\s*(.+)$/m.exec(INTELLIGENT_UI_SKILL_CONTENT)
+    expect(descMatch).toBeTruthy()
+    const desc = descMatch![1].trim().replace(/^["']|["']$/g, '')
+    expect(desc.length).toBeGreaterThan(0)
+    expect(desc.length).toBeLessThanOrEqual(60)
     expect(INTELLIGENT_UI_SKILL_CONTENT).toContain('```iui')
     expect(INTELLIGENT_UI_SKILL_CONTENT).toContain('```iui-html')
     expect(INTELLIGENT_UI_SKILL_CONTENT).toContain('useState')
+    expect(INTELLIGENT_UI_SKILL_CONTENT).toContain('render_ui')
   })
 
   it('renders IntelligentUiSettings cleanly with local switch and manual SKILL.md fallback', () => {
@@ -221,5 +315,32 @@ describe('Built-in Intelligent UI skill and settings panel', () => {
     expect(html).toContain('Intelligent UI')
     expect(html).toContain(`v${INTELLIGENT_UI_SKILL_VERSION}`)
     expect(html).toContain('SKILL.md')
+  })
+
+  it('filters out deleted, missing-profile, and signed-out bots from gateway skill sync', () => {
+    const rows = [
+      { accountId: 'acc-live', authMode: 'dashboard' as const, signedIn: true, dashboardProfile: 'default', displayName: 'Hermes' },
+      { accountId: 'acc-missing', authMode: 'dashboard' as const, signedIn: true, dashboardProfile: 'audit', displayName: 'Hermes' },
+      { accountId: 'acc-deleted', authMode: 'dashboard' as const, signedIn: true, dashboardProfile: 'code', displayName: 'Hermes' },
+      { accountId: 'acc-signedout', authMode: 'dashboard' as const, signedIn: true, dashboardProfile: 'ops', displayName: 'Hermes' },
+      { accountId: 'acc-apikey', authMode: 'api-key' as const, signedIn: true, displayName: 'API' }
+    ]
+    const face = (profile: string) => ({ group: 'g1', profile, title: profile, shape: 'round' as const, color: 'ink' as const, animated: false })
+    const baseBot = { emoji: '🤖', description: '', memory: [], notes: '', unread: 0, platformId: 'hermes' as const, groupId: 'g', createdAt: 1 }
+    const bots = [
+      { ...baseBot, id: 'b1', name: 'Alpha', activeAccountId: 'acc-live', accountIds: ['acc-live'], hermesFace: face('default') },
+      { ...baseBot, id: 'b2', name: 'LegacyAudit', activeAccountId: 'acc-missing', accountIds: ['acc-missing'], hermesProfileMissing: true as const, hermesFace: face('audit') },
+      { ...baseBot, id: 'b3', name: 'OfflineBot', activeAccountId: 'acc-signedout', accountIds: ['acc-signedout'], hermesFace: face('ops') }
+    ]
+    const baseAcc = { platformId: 'hermes' as const, label: 'Hermes', displayName: 'Hermes', handle: '@hermes' }
+    const accounts = {
+      'acc-live': { ...baseAcc, id: 'acc-live', status: 'online' as const },
+      'acc-missing': { ...baseAcc, id: 'acc-missing', status: 'online' as const },
+      'acc-signedout': { ...baseAcc, id: 'acc-signedout', status: 'offline' as const, gatewaySignedOut: true as const }
+    }
+    const filtered = filterActiveDashboardAccounts(rows, bots, accounts)
+    expect(filtered).toHaveLength(1)
+    expect(filtered[0]?.row.accountId).toBe('acc-live')
+    expect(filtered[0]?.botName).toBe('Alpha')
   })
 })

@@ -72,6 +72,22 @@ class JsxParser {
       if (this.pos >= this.src.length) break
       if (this.src[this.pos] === '<') break
 
+      // Tolerate optional `import ...` lines emitted by some LLMs.
+      if (/^import(?![a-zA-Z0-9_$])/.test(this.src.slice(this.pos))) {
+        this.skipToNextLineOrTag()
+        continue
+      }
+
+      // Tolerate optional component wrappers: `export default function App() {`, `function App() {`,
+      // or `const App = () => {`.
+      const fnWrapper = /^(?:export\s+default\s+|export\s+)?(?:function(?:\s+[a-zA-Z_$][a-zA-Z0-9_$]*)?\s*\([^)]*\)\s*\{|(?:const|let)\s+[A-Z][a-zA-Z0-9_$]*\s*=\s*\([^)]*\)\s*=>\s*\{)/.exec(
+        this.src.slice(this.pos)
+      )
+      if (fnWrapper) {
+        this.pos += fnWrapper[0].length
+        continue
+      }
+
       // Tolerate optional `return (` wrapper emitted by some LLMs.
       if (/^return(?![a-zA-Z0-9_$])/.test(this.src.slice(this.pos))) {
         this.pos += 6
@@ -159,7 +175,7 @@ class JsxParser {
     while (this.pos < this.src.length && this.nodeCount < MAX_NODES) {
       this.skipWsAndComments()
       if (this.pos >= this.src.length) break
-      if (this.src[this.pos] === ')' || this.src[this.pos] === ';') {
+      if (this.src[this.pos] === ')' || this.src[this.pos] === '}' || this.src[this.pos] === ';') {
         this.pos++
         continue
       }

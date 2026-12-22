@@ -1,5 +1,5 @@
 export const INTELLIGENT_UI_SKILL_NAME = 'intelligent-ui'
-export const INTELLIGENT_UI_SKILL_VERSION = '1.0.0'
+export const INTELLIGENT_UI_SKILL_VERSION = '1.1.0'
 
 /**
  * Built-in Hermes Agent SKILL.md that teaches the model when and how to emit
@@ -8,13 +8,23 @@ export const INTELLIGENT_UI_SKILL_VERSION = '1.0.0'
  */
 export const INTELLIGENT_UI_SKILL_CONTENT = `---
 name: intelligent-ui
-description: Use when a reply clearly benefits from an inline interactive interface, side-by-side comparison, chart, adjustable calculator/simulator, diff viewer, or step-by-step walkthrough in Hermes Bot (instead of plain text alone).
+description: "Render inline \`iui\` UI cards, charts, and calculators."
+version: "${INTELLIGENT_UI_SKILL_VERSION}"
+author: hermes-bot
+license: MIT
 metadata:
-  version: "${INTELLIGENT_UI_SKILL_VERSION}"
+  hermes:
+    tags: [ui, interactive, charts]
   client: "hermes-bot"
 ---
 
 # Intelligent UI for Hermes Bot
+
+## IMPORTANT: How to Render (Read First)
+
+- **Emit fenced Markdown blocks directly in your reply text**: \`\`\`iui\`\`\` (preferred) or \`\`\`iui-html\`\`\`.
+- **NEVER call \`render_ui\` or any external UI plugin tool, and NEVER emit \`MEDIA:*.iui.json\` paths** — Hermes Bot natively renders \`\`\`iui\`\`\` and \`\`\`iui-html\`\`\` blocks inline inside the message bubble and ignores \`.iui.json\` files.
+- **No React boilerplate**: Do NOT write \`import\`, \`export default function\`, or \`return (...)\`. Write \`const [x, setX] = useState(...)\` and derived \`const\` lines directly at the top, followed immediately by JSX (\`<Card>...</Card>\`).
 
 Hermes Bot renders two fenced block types directly inside chat replies:
 
@@ -24,9 +34,16 @@ Hermes Bot renders two fenced block types directly inside chat replies:
 ## When to Use Plain Markdown vs. Intelligent UI
 
 - **Keep plain Markdown** for short conversational replies, simple explanations, or code answers.
-- **Use \`\`\`iui\`\`\`** when structure or interactivity makes the answer immediately clearer or actionable (comparisons, scaling recipes/budgets, charting data, interactive timelines/steps, draft diffs).
+- **Use \`\`\`iui\`\`\`** when structure or interactivity makes the answer immediately clearer or actionable (comparisons, scaling recipes/budgets, pricing calculators, charting data, interactive timelines/steps, draft diffs).
 - **Use \`\`\`iui-html\`\`\`** sparingly when custom drawing or rich animation is genuinely needed. Keep HTML concise and self-contained (no external scripts, fonts, or network fetches — network is blocked in the sandbox).
 - You may combine concise Markdown prose before/after an \`\`\`iui\`\`\` block.
+
+## Authoring Rules (Avoid Common Mistakes)
+
+- **\`<Steps>\` already includes built-in Previous / Next navigation buttons and step counters** — NEVER add extra Previous / Next \`<Button>\` elements below \`<Steps>\`.
+- **Prefer \`<Slider>\`** for dragging ranges (months, quantities, budgets, percentages); use \`<NumberInput>\` when exact numeric input matters.
+- **Avoid duplicate titles**: Do not repeat the \`<Card title="...">\` verbatim as the first control's \`label\`.
+- **Match progress math**: In \`<Progress value={...} max={...} />\`, make \`max\` match the label (e.g. if the label says "Break-even at 8.4 months", pass \`value={Math.min(months, 8.4)} max={8.4}\`, not \`max={12}\`).
 
 ---
 
@@ -35,18 +52,24 @@ Hermes Bot renders two fenced block types directly inside chat replies:
 Write optional React-like state lines at the top, followed by JSX primitives:
 
 \`\`\`iui
-const [servings, setServings] = useState(7)
-const flour = Math.round(servings * 75)
-const water = Math.round(servings * 45)
-const salt = Math.round(servings * 2)
+const [months, setMonths] = useState(6)
+const monthlyTotal = months * 10
+const yearlyTotal = 84
+const breakEven = 8.4
+const diff = Math.abs(monthlyTotal - yearlyTotal)
+const monthlyCheaper = monthlyTotal < yearlyTotal
 
-<Card title="Bagel Recipe Scaler" subtitle="Adjust yield interactively">
-  <Slider label="Bagels" value={servings} min={1} max={24} step={1} onChange={(v) => setServings(v)} />
+<Card title="Monthly vs. Annual Cost" subtitle="Drag to compare total spend">
+  <Slider label="Usage duration" value={months} min={1} max={12} step={1} unit="mo" onChange={(v) => setMonths(v)} />
   <Grid cols={3}>
-    <Metric label="Bread flour" value={\`\${flour} g\`} />
-    <Metric label="Water" value={\`\${water} g\`} />
-    <Metric label="Salt" value={\`\${salt} g\`} />
+    <Metric label="Monthly plan" value={\`$\${monthlyTotal}\`} />
+    <Metric label="Annual plan" value={\`$\${yearlyTotal}\`} />
+    <Metric label="Difference" value={\`$\${diff}\`} hint={monthlyCheaper ? "Monthly saves" : "Annual saves"} tone={monthlyCheaper ? "positive" : "accent"} />
   </Grid>
+  <Progress label="Progress to break-even (8.4 mo)" value={Math.min(months, breakEven)} max={breakEven} tone={monthlyCheaper ? "accent" : "positive"} />
+  <Callout title={monthlyCheaper ? "Monthly is cheaper" : "Annual pays off"} tone={monthlyCheaper ? "accent" : "positive"}>
+    {monthlyCheaper ? \`At \${months} months, monthly saves $\${diff}.\` : \`At \${months} months, annual saves $\${diff}.\`}
+  </Callout>
 </Card>
 \`\`\`
 
@@ -77,12 +100,12 @@ const salt = Math.round(servings * 2)
 - \`<Callout title="..." tone="info" | "positive" | "warning" | "danger">...</Callout>\`
 - \`<Progress label="..." value={65} max={100} tone="accent" showValue />\`
 - \`<Diff title="Draft changes" before="Original text..." after="Revised text..." />\`
-- \`<Table columns={[{ key: "name", label: "Model" }, { key: "score", label: "Score", align: "right" }]} rows={[...]} sortable searchable />\`
+- \`<Table title="..." columns={[{ key: "name", label: "Model" }, { key: "score", label: "Score", align: "right" }]} rows={[...]} sortable searchable />\`
 - \`<Steps active={step} onChange={(i) => setStep(i)} items={[{ title: "Step 1", detail: "..." }]} />\`
 - \`<Timeline items={[{ time: "9:00 AM", title: "Sunny", detail: "Clear sky", tone: "positive" }]} />\`
 
 #### Charts (Native SVG, Theme-Aware)
-- \`<Chart type="line" | "bar" | "area" title="..." unit="min" xKey="run" yKey="pace" data={[{ run: "1", pace: 28.2 }, ...]} />\`
+- \`<Chart type="line" | "bar" | "area" title="..." prefix="$" unit="min" xKey="run" yKey="pace" data={[{ run: "1", pace: 28.2 }, ...]} />\`
 - Multi-series: pass \`series={[{ key: "seattle", label: "Seattle", tone: "accent" }, { key: "portland", label: "Portland", tone: "positive" }]}\`
 
 #### Interactive Controls
@@ -91,6 +114,7 @@ const salt = Math.round(servings * 2)
 - \`<Toggle label="..." checked={flag} onChange={(v) => setFlag(v)} />\`
 - \`<Segmented options={[{ value: "a", label: "A" }, { value: "b", label: "B" }]} value={mode} onChange={(v) => setMode(v)} />\`
 - \`<NumberInput label="..." value={n} min={0} max={999} step={1} unit="USD" onChange={(v) => setN(v)} />\`
+- \`<TextInput label="..." value={query} placeholder="Filter..." onChange={(v) => setQuery(v)} />\`
 - \`<Select label="..." options={[{ value: "us", label: "US" }]} value={region} onChange={(v) => setRegion(v)} />\`
 - \`<ActionPrompt label="Compare more options" prompt="Compare these two options on battery life and price" variant="secondary" />\`
 

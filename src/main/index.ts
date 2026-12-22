@@ -16,6 +16,7 @@ import { closeProxyDispatchers } from './proxyTransport'
 import { moveDownloadedFile } from './downloadMove'
 import { getAppWindowIcon } from './appIcon'
 import { isAllowedRendererOrigin } from './rendererOrigin'
+import { isAllowedIuiFrameUrl, registerIuiSandboxProtocol, registerIuiSandboxScheme } from './iuiSandboxProtocol'
 import { showWindowOnStartup } from './startupWindow'
 import { migrateLegacyUserData } from './userDataMigration'
 import { sanitizeErrorDetail } from './secretRedaction'
@@ -24,6 +25,7 @@ export { isAllowedRendererOrigin }
 
 // Use Hermes Bot as the Electron app name (userData dir + macOS Keychain service).
 app.setName('Hermes Bot')
+registerIuiSandboxScheme()
 
 const isMac = process.platform === 'darwin'
 let mainWindow: BrowserWindow | null = null
@@ -372,7 +374,10 @@ function createMainWindow(): BrowserWindow {
   // The app is a single page: block navigations (e.g. a file dropped onto the
   // window) that would replace the UI. Reloads are not affected.
   win.webContents.on('will-navigate', (event) => event.preventDefault())
-  win.webContents.on('will-frame-navigate', (event) => event.preventDefault())
+  win.webContents.on('will-frame-navigate', (event) => {
+    if (!event?.isMainFrame && isAllowedIuiFrameUrl(event?.url)) return
+    event.preventDefault()
+  })
 
   // Self-heal if Chromium's renderer process crashes or runs out of memory.
   win.webContents.on('render-process-gone', (_event, details) => {
@@ -435,6 +440,7 @@ app.on('will-quit', (event) => {
 
 app.whenReady().then(() => {
   if (!gotLock || quitting) return
+  registerIuiSandboxProtocol()
   registerHermesIpc(() => mainWindow)
   // The Hermes API Key mode shares the existing account proxy store.
   const assertDesktop = (event: Electron.IpcMainInvokeEvent): BrowserWindow => {

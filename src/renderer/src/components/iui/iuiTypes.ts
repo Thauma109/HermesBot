@@ -16,7 +16,7 @@ export type IuiExpr =
   | { kind: 'array'; items: Array<{ spread: boolean; expr: IuiExpr }> }
   | { kind: 'object'; entries: Array<{ spread: true; expr: IuiExpr } | { spread: false; key: string; expr: IuiExpr }> }
   | { kind: 'member'; object: IuiExpr; property: string | IuiExpr; computed: boolean; optional: boolean }
-  | { kind: 'unary'; op: '-' | '+' | '!'; argument: IuiExpr }
+  | { kind: 'unary'; op: '-' | '+' | '!' | 'typeof'; argument: IuiExpr }
   | {
       kind: 'binary'
       op: '+' | '-' | '*' | '/' | '%' | '**' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '==' | '!=' | '&&' | '||' | '??'

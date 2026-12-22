@@ -1,6 +1,14 @@
 import type { IuiExpr, IuiJsxMarker, IuiNode, IuiStmt } from './iuiTypes'
 
-const BLOCKED_KEYS = new Set(['__proto__', 'prototype', 'constructor', '__defineGetter__', '__defineSetter__'])
+const BLOCKED_KEYS = new Set([
+  '__proto__',
+  'prototype',
+  'constructor',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__'
+])
 const MAX_STEPS = 2500
 const MAX_DEPTH = 40
 
@@ -309,6 +317,7 @@ class ExprParser {
     if (this.match('!')) return { kind: 'unary', op: '!', argument: this.parseUnary() }
     if (this.match('-')) return { kind: 'unary', op: '-', argument: this.parseUnary() }
     if (this.match('+')) return { kind: 'unary', op: '+', argument: this.parseUnary() }
+    if (this.matchKeyword('typeof')) return { kind: 'unary', op: 'typeof', argument: this.parseUnary() }
     return this.parsePostfix()
   }
 
@@ -652,11 +661,19 @@ const SAFE_ARRAY = Object.freeze({
   }
 })
 
+const SAFE_NUMBER = Object.assign((v: unknown) => Number(v), {
+  isFinite: (v: unknown) => Number.isFinite(v),
+  isNaN: (v: unknown) => Number.isNaN(v),
+  isInteger: (v: unknown) => Number.isInteger(v),
+  parseInt: (v: unknown, radix?: number) => Number.parseInt(String(v), radix),
+  parseFloat: (v: unknown) => Number.parseFloat(String(v))
+})
+
 const SAFE_GLOBALS: Record<string, unknown> = {
   Math: SAFE_MATH,
   Object: SAFE_OBJECT,
   Array: SAFE_ARRAY,
-  Number: (v: unknown) => Number(v),
+  Number: SAFE_NUMBER,
   String: (v: unknown) => String(v ?? ''),
   Boolean: (v: unknown) => Boolean(v),
   parseInt: (v: unknown, radix?: number) => Number.parseInt(String(v), radix),
@@ -695,6 +712,15 @@ function callSafeMethod(
 ): unknown {
   if (BLOCKED_KEYS.has(prop)) return undefined
   if (typeof target === 'string' && STRING_METHODS.has(prop)) {
+    if (prop === 'repeat') {
+      const count = Math.max(0, Math.min(200, Math.floor(Number(args[0]) || 0)))
+      return target.repeat(count)
+    }
+    if (prop === 'padStart' || prop === 'padEnd') {
+      const len = Math.max(0, Math.min(500, Math.floor(Number(args[0]) || 0)))
+      const fill = args[1] === undefined ? undefined : String(args[1]).slice(0, 64)
+      return prop === 'padStart' ? target.padStart(len, fill) : target.padEnd(len, fill)
+    }
     const fn = (String.prototype as unknown as Record<string, (...a: unknown[]) => unknown>)[prop]
     return typeof fn === 'function' ? fn.apply(target, args) : undefined
   }
@@ -733,8 +759,8 @@ function callSafeMethod(
     const fn = (Array.prototype as unknown as Record<string, (...a: unknown[]) => unknown>)[prop]
     return typeof fn === 'function' ? fn.apply(target, args) : undefined
   }
-  if (target && typeof target === 'object') {
-    const rec = target as Record<string, unknown>
+  if (target && (typeof target === 'object' || target === SAFE_NUMBER)) {
+    const rec = target as unknown as Record<string, unknown>
     if (Object.hasOwn(rec, prop) && typeof rec[prop] === 'function') {
       return (rec[prop] as (...a: unknown[]) => unknown).apply(target, args)
     }
@@ -751,7 +777,9 @@ function evalStatements(
   for (const stmt of stmts) {
     tick(budget)
     if (stmt.kind === 'const') {
-      local[stmt.name] = evalExprInner(stmt.init, local, budget)
+      if (!BLOCKED_KEYS.has(stmt.name)) {
+        local[stmt.name] = evalExprInner(stmt.init, local, budget)
+      }
     } else if (stmt.kind === 'return') {
       return { returned: true, value: stmt.argument ? evalExprInner(stmt.argument, local, budget) : undefined }
     } else if (stmt.kind === 'if') {
@@ -841,6 +869,7 @@ function evalExprInner(expr: IuiExpr, scope: Record<string, unknown>, budget: Ev
         const val = evalExprInner(expr.argument, scope, budget)
         if (expr.op === '!') return !val
         if (expr.op === '-') return -Number(val)
+        if (expr.op === 'typeof') return typeof val
         return +Number(val)
       }
       case 'binary': {

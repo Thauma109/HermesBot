@@ -13,11 +13,12 @@ export interface IuiChartSeries {
 export interface IuiChartProps {
   type?: 'line' | 'bar' | 'area'
   title?: string
+  prefix?: string
   unit?: string
   data: Record<string, unknown>[]
   xKey?: string
   yKey?: string
-  series?: IuiChartSeries[]
+  series?: Array<IuiChartSeries | string>
   height?: number
 }
 
@@ -52,6 +53,7 @@ function formatAxisTick(n: number): string {
 export const IuiChart = memo(function IuiChart({
   type = 'line',
   title,
+  prefix = '',
   unit = '',
   data,
   xKey,
@@ -70,11 +72,14 @@ export const IuiChart = memo(function IuiChart({
     const keys = Object.keys(first)
     const effectiveXKey = xKey || keys.find((k) => typeof first[k] === 'string') || keys[0] || 'x'
     const effectiveSeries: Array<{ key: string; label: string; color: string }> = series?.length
-      ? series.map((s, idx) => ({
-          key: s.key,
-          label: s.label || s.key,
-          color: SERIES_COLORS[normalizeTone(s.tone, FALLBACK_TONES[idx % FALLBACK_TONES.length]!)]
-        }))
+      ? series.map((raw, idx) => {
+          const s = typeof raw === 'string' ? { key: raw, label: raw } : raw
+          return {
+            key: s.key,
+            label: s.label || s.key,
+            color: SERIES_COLORS[normalizeTone(s.tone, FALLBACK_TONES[idx % FALLBACK_TONES.length]!)]
+          }
+        })
       : (() => {
           const fallbackY = yKey || keys.find((k) => k !== effectiveXKey && toNumeric(first[k]) !== null) || keys[1]
           if (!fallbackY) return []
@@ -161,7 +166,7 @@ export const IuiChart = memo(function IuiChart({
                     <span className="size-2 rounded-full" style={{ backgroundColor: s.color }} aria-hidden />
                     {effectiveSeries.length > 1 && <span className="text-ink-muted">{s.label}:</span>}
                     <span className="font-medium text-ink">
-                      {v !== null ? formatAxisTick(v) : '—'}
+                      {v !== null ? `${prefix}${formatAxisTick(v)}` : '—'}
                       {v !== null && unit ? ` ${unit}` : ''}
                     </span>
                   </span>
@@ -208,7 +213,7 @@ export const IuiChart = memo(function IuiChart({
                 textAnchor="end"
                 className="fill-ink-muted text-[10px] tabular-nums"
               >
-                {formatAxisTick(tickVal)}
+                {`${prefix}${formatAxisTick(tickVal)}`}
               </text>
             </g>
           )

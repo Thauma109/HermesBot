@@ -38,12 +38,14 @@ import { BotAvatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
 import { ChatFileCard } from '@/components/chat/ChatFileCard'
 import { ImageLightbox } from '@/components/chat/ImageLightbox'
+import { hasIntelligentUiFence } from '@/components/chat/markdownRenderer'
 import { MarkdownText } from '@/components/chat/MarkdownText'
 import { useClipboardFeedback } from '@/hooks/useClipboardFeedback'
 import { downloadBlob } from '@/lib/blobDownload'
 import { cn } from '@/lib/cn'
 import { formatBytes, initials } from '@/lib/format'
 import { localizeText, t as translateStatic, type TFn } from '@/lib/i18n'
+import { usePrefsStore } from '@/store/prefsStore'
 import type { Bot } from '@/types'
 import {
   activePausedDiscussions,
@@ -459,6 +461,8 @@ function GroupMemberMessageRow({
   const t = useGroupT()
   const scopeKey = event.eventId ?? `seq:${event.seq}`
   const { copy, copied } = useClipboardFeedback(scopeKey)
+  const intelligentUiEnabled = usePrefsStore((s) => s.hermesIntelligentUiEnabled)
+  const hasIntelligentUi = Boolean(intelligentUiEnabled && event.text && hasIntelligentUiFence(event.text))
   const displayAuthor = event.author || member?.name || 'Bot'
   const handle = member ? memberHandleOf(member) : undefined
   const timeText = formatGroupTimestamp(event.createdAt)
@@ -493,9 +497,9 @@ function GroupMemberMessageRow({
           {timeText && <time className="text-[11px] text-ink-muted tabular-nums">{timeText}</time>}
         </div>
 
-        <div className="max-w-[min(88%,690px)] rounded-[18px] bg-bubble px-3 py-[7px] text-[15px] leading-[22px] text-ink chat-text [overflow-wrap:anywhere]">
+        <div className={cn('max-w-[min(88%,690px)] rounded-[18px] bg-bubble px-3 py-[7px] text-[15px] leading-[22px] text-ink chat-text [overflow-wrap:anywhere]', hasIntelligentUi && 'w-full max-w-[min(92%,720px)]')}>
           {tools.length > 0 && <CollapsibleToolCalls tools={tools} eventKey={scopeKey} />}
-          {event.text && <MarkdownText text={event.text} />}
+          {event.text && <MarkdownText text={event.text} intelligentUi={intelligentUiEnabled} />}
           {event.attachments && event.attachments.length > 0 && (
             <div className={cn('flex flex-wrap gap-1.5', event.text && 'mt-2')}>
               {event.attachments.map((att, idx) => (

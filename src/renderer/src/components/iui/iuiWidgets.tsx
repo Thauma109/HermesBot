@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronLeft, ChevronRight, Search, Send } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { useT } from '@/lib/i18n'
@@ -29,9 +29,16 @@ interface DiffToken {
   text: string
 }
 
+const DIFF_TOKEN_RE =
+  /\s+|[A-Za-z0-9_]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]|[^\sA-Za-z0-9_\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g
+
+function tokenizeForDiff(text: string): string[] {
+  return text.match(DIFF_TOKEN_RE) ?? []
+}
+
 function computeWordDiff(before: string, after: string): DiffToken[] {
-  const a = before.split(/(\s+)/)
-  const b = after.split(/(\s+)/)
+  const a = tokenizeForDiff(before)
+  const b = tokenizeForDiff(after)
   if (a.length * b.length > 40_000) {
     // Fallback to whole-block diff for very long strings to keep UI instant.
     return before === after
@@ -150,11 +157,13 @@ export interface IuiTableColumn {
 }
 
 export const IuiTable = memo(function IuiTable({
+  title,
   columns,
   rows,
   sortable = true,
   searchable = false
 }: {
+  title?: string
   columns?: IuiTableColumn[]
   rows: Record<string, unknown>[]
   sortable?: boolean
@@ -216,6 +225,11 @@ export const IuiTable = memo(function IuiTable({
 
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-soft">
+      {title && (
+        <div className="border-b border-line px-3 py-2 text-[13px] font-semibold text-ink">
+          {title}
+        </div>
+      )}
       {searchable && (
         <div className="flex items-center gap-2 border-b border-line bg-sunken/35 px-3 py-1.5">
           <Search className="size-3.5 shrink-0 text-ink-muted" aria-hidden />
@@ -317,8 +331,12 @@ export const IuiTabs = memo(function IuiTabs({
   defaultValue?: string
   onChange?: (val: string) => void
 }) {
-  const [internal, setInternal] = useState(defaultValue ?? tabs[0]?.value ?? '')
-  const active = value !== undefined ? value : (tabs.some((tab) => tab.value === internal) ? internal : tabs[0]?.value ?? '')
+  const isControlled = value !== undefined && typeof onChange === 'function'
+  const [internal, setInternal] = useState(value ?? defaultValue ?? tabs[0]?.value ?? '')
+  useEffect(() => {
+    if (!isControlled && value !== undefined) setInternal(value)
+  }, [isControlled, value])
+  const active = isControlled ? value : (tabs.some((tab) => tab.value === internal) ? internal : tabs[0]?.value ?? '')
   const current = tabs.find((tab) => tab.value === active) ?? tabs[0]
 
   const select = (next: string) => {
@@ -362,16 +380,26 @@ export interface IuiStepItem {
 export const IuiSteps = memo(function IuiSteps({
   items,
   active,
+  defaultActive,
   onChange
 }: {
   items: IuiStepItem[]
   active?: number
+  defaultActive?: number
   onChange?: (index: number) => void
 }) {
   const t = useT()
-  const [internal, setInternal] = useState(0)
+  const isControlled = active !== undefined && typeof onChange === 'function'
+  const initialIndex = active !== undefined ? Number(active) || 0 : (defaultActive !== undefined ? Number(defaultActive) || 0 : 0)
+  const [internal, setInternal] = useState(initialIndex)
+  useEffect(() => {
+    if (!isControlled && active !== undefined) {
+      setInternal(Number(active) || 0)
+    }
+  }, [isControlled, active])
   const safeItems = Array.isArray(items) ? items : []
-  const idx = Math.max(0, Math.min(safeItems.length - 1, active !== undefined ? Number(active) || 0 : internal))
+  const rawIdx = isControlled ? Number(active) || 0 : internal
+  const idx = Math.max(0, Math.min(safeItems.length - 1, rawIdx))
   const current = safeItems[idx]
 
   const go = (next: number) => {
@@ -384,7 +412,7 @@ export const IuiSteps = memo(function IuiSteps({
 
   return (
     <div className="rounded-xl border border-line bg-surface p-3 shadow-soft">
-      <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+      <div className="mb-2.5 flex flex-wrap items-center gap-2">
         {safeItems.map((item, i) => {
           const isCurrent = i === idx
           const isDone = i < idx
@@ -394,7 +422,7 @@ export const IuiSteps = memo(function IuiSteps({
               type="button"
               onClick={() => go(i)}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition-colors',
+                'box-border inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] leading-none font-medium transition-colors',
                 isCurrent
                   ? 'border-accent-500/40 bg-accent-50 text-accent-700 dark:bg-accent-500/15 dark:text-accent-300'
                   : isDone
@@ -404,7 +432,7 @@ export const IuiSteps = memo(function IuiSteps({
             >
               <span
                 className={cn(
-                  'grid size-4 place-items-center rounded-full text-[10px] tabular-nums',
+                  'inline-flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] leading-none font-medium tabular-nums',
                   isCurrent
                     ? 'bg-accent-600 text-white'
                     : isDone
@@ -414,7 +442,7 @@ export const IuiSteps = memo(function IuiSteps({
               >
                 {isDone ? <Check className="size-2.5" aria-hidden /> : i + 1}
               </span>
-              <span className="max-w-[140px] truncate">{item.title}</span>
+              <span className="max-w-[140px] truncate leading-none">{item.title}</span>
             </button>
           )
         })}
@@ -522,7 +550,13 @@ export const IuiSlider = memo(function IuiSlider({
   unit?: string
   onChange?: (val: number) => void
 }) {
-  const numVal = Number.isFinite(Number(value)) ? Number(value) : min
+  const initialVal = Number.isFinite(Number(value)) ? Number(value) : min
+  const [uncontrolled, setUncontrolled] = useState(initialVal)
+  const numVal = onChange ? initialVal : uncontrolled
+  const handleChange = (next: number) => {
+    if (!onChange) setUncontrolled(next)
+    onChange?.(next)
+  }
   return (
     <label className="block space-y-1.5">
       <div className="flex items-center justify-between gap-2 text-[12.5px]">
@@ -538,8 +572,8 @@ export const IuiSlider = memo(function IuiSlider({
         max={max}
         step={step}
         value={numVal}
-        onChange={(e) => onChange?.(Number(e.target.value))}
-        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-sunken accent-accent-600"
+        onChange={(e) => handleChange(Number(e.target.value))}
+        className="h-1.5 w-full cursor-pointer accent-accent-600"
       />
     </label>
   )
@@ -554,24 +588,31 @@ export const IuiToggle = memo(function IuiToggle({
   checked: boolean
   onChange?: (val: boolean) => void
 }) {
+  const [uncontrolled, setUncontrolled] = useState(Boolean(checked))
+  const current = onChange ? Boolean(checked) : uncontrolled
+  const handleToggle = () => {
+    const next = !current
+    if (!onChange) setUncontrolled(next)
+    onChange?.(next)
+  }
   return (
     <button
       type="button"
       role="switch"
-      aria-checked={Boolean(checked)}
-      onClick={() => onChange?.(!checked)}
+      aria-checked={current}
+      onClick={handleToggle}
       className="inline-flex items-center gap-2 rounded-lg py-0.5 text-left text-[12.5px] font-medium text-ink"
     >
       <span
         className={cn(
           'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-          checked ? 'bg-accent-600' : 'bg-control'
+          current ? 'bg-accent-600' : 'bg-control'
         )}
       >
         <span
           className={cn(
             'inline-block size-4 rounded-full bg-white shadow-soft transition-transform',
-            checked ? 'translate-x-4.5' : 'translate-x-0.5'
+            current ? 'translate-x-4.5' : 'translate-x-0.5'
           )}
         />
       </span>
@@ -607,16 +648,21 @@ export const IuiSegmented = memo(function IuiSegmented({
   onChange?: (val: string) => void
 }) {
   const opts = useMemo(() => normalizeOptions(options), [options])
+  const [uncontrolled, setUncontrolled] = useState(() => String(value ?? opts[0]?.value ?? ''))
   if (!opts.length) return null
+  const current = onChange ? String(value ?? '') : uncontrolled
   return (
     <div className="inline-flex max-w-full flex-wrap gap-0.5 rounded-lg bg-sunken p-0.5">
       {opts.map((opt) => {
-        const active = String(value ?? '') === opt.value
+        const active = current === opt.value
         return (
           <button
             key={opt.value}
             type="button"
-            onClick={() => onChange?.(opt.value)}
+            onClick={() => {
+              if (!onChange) setUncontrolled(opt.value)
+              onChange?.(opt.value)
+            }}
             className={cn(
               'rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors',
               active ? 'bg-surface text-ink shadow-soft' : 'text-ink-muted hover:text-ink'
@@ -647,41 +693,80 @@ export const IuiNumberInput = memo(function IuiNumberInput({
   unit?: string
   onChange?: (val: number) => void
 }) {
-  const numVal = Number.isFinite(Number(value)) ? Number(value) : 0
   const clamp = (n: number) => {
     let out = n
     if (min !== undefined && Number.isFinite(min)) out = Math.max(min, out)
     if (max !== undefined && Number.isFinite(max)) out = Math.min(max, out)
     return out
   }
+  const initialVal = Number.isFinite(Number(value)) ? Number(value) : 0
+  const [uncontrolled, setUncontrolled] = useState(initialVal)
+  const numVal = onChange ? initialVal : uncontrolled
+  const [draft, setDraft] = useState(() => String(numVal))
+
+  useEffect(() => {
+    setDraft(String(numVal))
+  }, [numVal])
+
+  const commit = (next: number) => {
+    const clamped = clamp(next)
+    setDraft(String(clamped))
+    if (!onChange) setUncontrolled(clamped)
+    onChange?.(clamped)
+  }
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       {label && <span className="text-[12.5px] font-medium text-ink">{label}</span>}
       <div className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-1 py-0.5">
         <button
           type="button"
-          onClick={() => onChange?.(clamp(numVal - step))}
+          onClick={() => commit(numVal - step)}
           className="grid size-6 place-items-center rounded-md text-ink-secondary hover:bg-hover hover:text-ink"
           aria-label="-"
         >
           −
         </button>
         <input
-          type="number"
-          value={numVal}
-          min={min}
-          max={max}
-          step={step}
+          type="text"
+          inputMode="decimal"
+          value={draft}
           onChange={(e) => {
-            const parsed = Number(e.target.value)
-            if (Number.isFinite(parsed)) onChange?.(clamp(parsed))
+            const raw = e.target.value
+            setDraft(raw)
+            const trimmed = raw.trim()
+            if (!trimmed || trimmed === '-' || trimmed === '.' || trimmed === '-.') return
+            const parsed = Number(trimmed)
+            if (Number.isFinite(parsed)) {
+              const clamped = clamp(parsed)
+              if (!onChange) setUncontrolled(clamped)
+              onChange?.(clamped)
+            }
+          }}
+          onBlur={() => {
+            const parsed = Number(draft.trim())
+            if (draft.trim() !== '' && Number.isFinite(parsed)) commit(parsed)
+            else setDraft(String(numVal))
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              const parsed = Number(draft.trim())
+              if (draft.trim() !== '' && Number.isFinite(parsed)) commit(parsed)
+              else setDraft(String(numVal))
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              commit(numVal + step)
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              commit(numVal - step)
+            }
           }}
           className="w-16 bg-transparent text-center font-mono text-[12.5px] font-medium text-ink tabular-nums outline-none"
         />
         {unit && <span className="pr-1 text-[11.5px] text-ink-muted">{unit}</span>}
         <button
           type="button"
-          onClick={() => onChange?.(clamp(numVal + step))}
+          onClick={() => commit(numVal + step)}
           className="grid size-6 place-items-center rounded-md text-ink-secondary hover:bg-hover hover:text-ink"
           aria-label="+"
         >
@@ -704,12 +789,17 @@ export const IuiSelect = memo(function IuiSelect({
   onChange?: (val: string) => void
 }) {
   const opts = useMemo(() => normalizeOptions(options), [options])
+  const [uncontrolled, setUncontrolled] = useState(() => String(value ?? opts[0]?.value ?? ''))
+  const current = onChange ? String(value ?? opts[0]?.value ?? '') : uncontrolled
   return (
     <label className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
       {label && <span className="font-medium text-ink">{label}</span>}
       <select
-        value={String(value ?? opts[0]?.value ?? '')}
-        onChange={(e) => onChange?.(e.target.value)}
+        value={current}
+        onChange={(e) => {
+          if (!onChange) setUncontrolled(e.target.value)
+          onChange?.(e.target.value)
+        }}
         className="rounded-lg border border-line bg-surface px-2.5 py-1 text-[12.5px] text-ink outline-none focus:border-accent-600"
       >
         {opts.map((opt) => (
@@ -718,6 +808,36 @@ export const IuiSelect = memo(function IuiSelect({
           </option>
         ))}
       </select>
+    </label>
+  )
+})
+
+export const IuiTextInput = memo(function IuiTextInput({
+  label,
+  value = '',
+  placeholder,
+  onChange
+}: {
+  label?: string
+  value?: string
+  placeholder?: string
+  onChange?: (val: string) => void
+}) {
+  const [uncontrolled, setUncontrolled] = useState(value)
+  const current = onChange ? value : uncontrolled
+  return (
+    <label className="block space-y-1 text-[12.5px]">
+      {label && <span className="font-medium text-ink">{label}</span>}
+      <input
+        type="text"
+        value={current}
+        placeholder={placeholder}
+        onChange={(e) => {
+          if (!onChange) setUncontrolled(e.target.value)
+          onChange?.(e.target.value)
+        }}
+        className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-ink-muted outline-none focus:border-accent-600"
+      />
     </label>
   )
 })
@@ -737,6 +857,7 @@ export const IuiActionPrompt = memo(function IuiActionPrompt({
   return (
     <button
       type="button"
+      title={text || undefined}
       disabled={!text || !onSendPrompt}
       onClick={() => text && onSendPrompt?.(text)}
       className={cn(

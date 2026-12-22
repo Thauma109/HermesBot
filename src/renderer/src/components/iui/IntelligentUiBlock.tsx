@@ -1,5 +1,5 @@
 import { Component, Fragment, memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Check, Code2, Copy, Sparkles } from 'lucide-react'
+import { Check, Code2, Copy } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { useT } from '@/lib/i18n'
 import { useClipboardFeedback } from '@/hooks/useClipboardFeedback'
@@ -18,6 +18,7 @@ import {
   IuiSteps,
   IuiTable,
   IuiTabs,
+  IuiTextInput,
   IuiTimeline,
   IuiToggle,
   type IuiStepItem,
@@ -25,6 +26,16 @@ import {
   type IuiTableColumn,
   type IuiTimelineItem
 } from './iuiWidgets'
+
+const BLOCKED_SCOPE_KEYS = new Set([
+  '__proto__',
+  'prototype',
+  'constructor',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__'
+])
 
 const GAP_CLASS: Record<string, string> = {
   none: 'gap-0',
@@ -138,8 +149,17 @@ function renderIuiNode(
 
   switch (tagLower) {
     case 'stack':
-    case 'box': {
-      const horizontal = props.direction === 'horizontal' || props.direction === 'row'
+    case 'box':
+    case 'row':
+    case 'hstack':
+    case 'col':
+    case 'column':
+    case 'vstack': {
+      const horizontal =
+        tagLower === 'row' ||
+        tagLower === 'hstack' ||
+        props.direction === 'horizontal' ||
+        props.direction === 'row'
       const gap = GAP_CLASS[String(props.gap ?? 'sm')] ?? 'gap-2.5'
       const alignMap: Record<string, string> = {
         start: 'items-start',
@@ -304,7 +324,10 @@ function renderIuiNode(
       )
     }
 
-    case 'badge': {
+    case 'badge':
+    case 'tag':
+    case 'chip':
+    case 'pill': {
       const tone = normalizeTone(props.tone, 'neutral')
       return (
         <span className={cn('inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium', badgeClass(tone))}>
@@ -313,7 +336,9 @@ function renderIuiNode(
       )
     }
 
-    case 'metric': {
+    case 'metric':
+    case 'stat':
+    case 'kpi': {
       const tone = normalizeTone(props.tone, 'neutral')
       const label = strProp(props.label)
       const value = strProp(props.value)
@@ -361,7 +386,11 @@ function renderIuiNode(
       )
     }
 
-    case 'callout': {
+    case 'callout':
+    case 'alert':
+    case 'note':
+    case 'tip':
+    case 'banner': {
       const tone = normalizeTone(props.tone, 'accent')
       const title = strProp(props.title)
       return (
@@ -372,7 +401,9 @@ function renderIuiNode(
       )
     }
 
-    case 'progress': {
+    case 'progress':
+    case 'progressbar':
+    case 'bar': {
       const max = Math.max(0.0001, numProp(props.max, 100) ?? 100)
       const val = Math.max(0, Math.min(max, numProp(props.value, 0) ?? 0))
       const pct = Math.round((val / max) * 100)
@@ -409,6 +440,7 @@ function renderIuiNode(
     case 'table':
       return (
         <IuiTable
+          title={strProp(props.title)}
           columns={props.columns as IuiTableColumn[] | undefined}
           rows={(Array.isArray(props.rows) ? props.rows : []) as Record<string, unknown>[]}
           sortable={props.sortable !== false}
@@ -433,6 +465,7 @@ function renderIuiNode(
         <IuiSteps
           items={items}
           active={numProp(props.active)}
+          defaultActive={numProp(props.defaultActive)}
           onChange={typeof props.onChange === 'function' ? (i) => (props.onChange as (i: number) => void)(i) : undefined}
         />
       )
@@ -448,11 +481,12 @@ function renderIuiNode(
         <IuiChart
           type={chartType}
           title={strProp(props.title)}
+          prefix={strProp(props.prefix)}
           unit={strProp(props.unit)}
           data={(Array.isArray(props.data) ? props.data : []) as Record<string, unknown>[]}
           xKey={strProp(props.xKey)}
           yKey={strProp(props.yKey)}
-          series={Array.isArray(props.series) ? (props.series as IuiChartSeries[]) : undefined}
+          series={Array.isArray(props.series) ? (props.series as Array<IuiChartSeries | string>) : undefined}
           height={numProp(props.height, 200)}
         />
       )
@@ -497,6 +531,7 @@ function renderIuiNode(
 
     case 'toggle':
     case 'switch':
+    case 'checkbox':
       return (
         <IuiToggle
           label={strProp(props.label)}
@@ -538,6 +573,17 @@ function renderIuiNode(
         />
       )
 
+    case 'textinput':
+    case 'input':
+      return (
+        <IuiTextInput
+          label={strProp(props.label)}
+          value={strProp(props.value) ?? ''}
+          placeholder={strProp(props.placeholder)}
+          onChange={typeof props.onChange === 'function' ? (v) => (props.onChange as (v: string) => void)(v) : undefined}
+        />
+      )
+
     case 'actionprompt': {
       const variant = props.variant === 'primary' || props.variant === 'ghost' ? props.variant : 'secondary'
       return (
@@ -549,6 +595,31 @@ function renderIuiNode(
         />
       )
     }
+
+    case 'strong':
+    case 'b':
+      return <strong className="font-semibold text-ink">{renderChildren()}</strong>
+
+    case 'em':
+    case 'i':
+      return <em className="italic">{renderChildren()}</em>
+
+    case 'code':
+      return <code className="rounded bg-sunken px-1 py-0.25 font-mono text-[12px] text-ink">{renderChildren()}</code>
+
+    case 'br':
+      return <br />
+
+    case 'ul':
+    case 'list':
+      return <ul className="list-disc space-y-1 pl-5 text-[12.5px] text-ink-secondary">{renderChildren()}</ul>
+
+    case 'ol':
+      return <ol className="list-decimal space-y-1 pl-5 text-[12.5px] text-ink-secondary">{renderChildren()}</ol>
+
+    case 'li':
+    case 'listitem':
+      return <li className="leading-[1.55]">{renderChildren()}</li>
 
     default:
       // Graceful fallback for unknown tags: keep children visible without crashing.
@@ -568,14 +639,22 @@ function IntelligentUiBody({
   const t = useT()
   const doc = useMemo(() => parseIuiDocument(code, !closed), [code, closed])
 
-  // Compute initial state from useState(...) declarations, preserving user interactions as stream updates.
+  // Compute initial state from useState(...) declarations, allowing initializers to reference
+  // earlier top-level pure constants while preserving user interactions across stream updates.
   const initialState = useMemo(() => {
+    const preConst: Record<string, unknown> = Object.create(null)
+    for (const derived of doc.derivedDecls) {
+      if (BLOCKED_SCOPE_KEYS.has(derived.name)) continue
+      const val = evalIuiExpression(derived.expr, preConst)
+      if (val !== undefined) preConst[derived.name] = val
+    }
     const init: Record<string, unknown> = {}
     for (const decl of doc.stateDecls) {
-      init[decl.name] = evalIuiExpression(decl.initial, init)
+      if (BLOCKED_SCOPE_KEYS.has(decl.name)) continue
+      init[decl.name] = evalIuiExpression(decl.initial, { ...preConst, ...init })
     }
     return init
-  }, [doc.stateDecls])
+  }, [doc.stateDecls, doc.derivedDecls])
 
   const [stateMap, setStateMap] = useState<Record<string, unknown>>(initialState)
 
@@ -606,6 +685,7 @@ function IntelligentUiBody({
   const scope = useMemo(() => {
     const env: Record<string, unknown> = { ...initialState, ...stateMap, sendPrompt: sendPromptAction }
     for (const decl of doc.stateDecls) {
+      if (BLOCKED_SCOPE_KEYS.has(decl.name) || BLOCKED_SCOPE_KEYS.has(decl.setter)) continue
       env[decl.setter] = (nextOrUpdater: unknown) => {
         setStateMap((prev) => {
           const cur = Object.hasOwn(prev, decl.name) ? prev[decl.name] : initialState[decl.name]
@@ -618,6 +698,7 @@ function IntelligentUiBody({
       }
     }
     for (const derived of doc.derivedDecls) {
+      if (BLOCKED_SCOPE_KEYS.has(derived.name)) continue
       env[derived.name] = evalIuiExpression(derived.expr, env)
     }
     return env
@@ -680,39 +761,39 @@ export const IntelligentUiBlock = memo(function IntelligentUiBlock({
   const { copied, copy } = useClipboardFeedback(code)
 
   return (
-    <div data-iui-native="" className="my-2 min-w-0 space-y-1.5">
-      <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] text-ink-muted">
-        <div className="flex items-center gap-1.5">
-          <Sparkles className="size-3 text-accent-600" aria-hidden />
-          <span className="font-medium text-ink-secondary">Intelligent UI</span>
-          {!closed && (
-            <span className="rounded-full bg-accent-50 px-1.5 py-0.25 text-[10px] font-medium text-accent-700 dark:bg-accent-500/15 dark:text-accent-300">
-              {t('生成中…')}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setShowSource((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-ink"
-          >
-            <Code2 className="size-3" aria-hidden />
-            {showSource ? t('界面') : t('源码')}
-          </button>
-          <button
-            type="button"
-            onClick={() => void copy(code)}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-ink"
-          >
-            {copied ? <Check className="size-3 text-status-online-ink" aria-hidden /> : <Copy className="size-3" aria-hidden />}
-            {copied ? t('已复制') : t('复制')}
-          </button>
-        </div>
+    <div data-iui-native="" className="group/iui relative my-2 min-w-0">
+      <div
+        className={cn(
+          'absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-surface/90 p-0.5 text-[11px] text-ink-muted shadow-soft backdrop-blur-sm transition-opacity',
+          showSource
+            ? 'opacity-100'
+            : 'pointer-events-none opacity-0 group-hover/iui:pointer-events-auto group-hover/iui:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100'
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => setShowSource((v) => !v)}
+          title={showSource ? t('界面') : t('源码')}
+          aria-label={showSource ? t('界面') : t('源码')}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-ink"
+        >
+          <Code2 className="size-3" aria-hidden />
+          {showSource && <span>{t('界面')}</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => void copy(code)}
+          title={copied ? t('已复制') : t('复制')}
+          aria-label={copied ? t('已复制') : t('复制')}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-ink"
+        >
+          {copied ? <Check className="size-3 text-status-online-ink" aria-hidden /> : <Copy className="size-3" aria-hidden />}
+          {copied && <span>{t('已复制')}</span>}
+        </button>
       </div>
 
       {showSource ? (
-        <pre className="max-h-[420px] overflow-auto rounded-xl border border-line bg-sunken/35 p-3 font-mono text-[12px] leading-[1.55] text-ink">
+        <pre className="max-h-[420px] overflow-auto rounded-xl border border-line bg-sunken/35 p-3 pt-9 font-mono text-[12px] leading-[1.55] text-ink">
           <code>{code}</code>
         </pre>
       ) : (

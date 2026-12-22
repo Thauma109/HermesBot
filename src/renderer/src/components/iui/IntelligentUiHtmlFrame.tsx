@@ -1,5 +1,6 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Check, Code2, Copy, Maximize2, Minimize2, RotateCw, Sparkles } from 'lucide-react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Check, Code2, Copy, Maximize2, Minimize2, RotateCw } from 'lucide-react'
+import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { useT } from '@/lib/i18n'
 import { useClipboardFeedback } from '@/hooks/useClipboardFeedback'
@@ -9,6 +10,7 @@ const MIN_FRAME_HEIGHT = 120
 const DEFAULT_FRAME_HEIGHT = 260
 const MAX_FRAME_HEIGHT = 680
 const EXPANDED_FRAME_HEIGHT = 960
+const HERMES_IUI_SANDBOX_URL = 'hermes-iui://sandbox/frame'
 
 const SANDBOX_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
@@ -58,12 +60,38 @@ function themeCssVars(dark: boolean): Record<string, string> {
   }
 }
 
+function normalizeHtmlFragment(raw: string): { headStyles: string; bodyHtml: string } {
+  const trimmed = raw.trim()
+  if (!/<(?:!doctype|html|head|body)\b/i.test(trimmed)) {
+    return { headStyles: '', bodyHtml: raw }
+  }
+  const styles: string[] = []
+  const headMatch = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(trimmed)
+  if (headMatch?.[1]) {
+    const styleRe = /<style\b[^>]*>[\s\S]*?<\/style>/gi
+    let m: RegExpExecArray | null
+    while ((m = styleRe.exec(headMatch[1]))) {
+      styles.push(m[0])
+    }
+  }
+  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(trimmed)
+  const bodyHtml = bodyMatch
+    ? bodyMatch[1]!
+    : trimmed
+        .replace(/<!doctype\b[^>]*>/gi, '')
+        .replace(/<\/?(?:html|head|body)\b[^>]*>/gi, '')
+        .replace(/<meta\b[^>]*>/gi, '')
+        .replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, '')
+  return { headStyles: styles.join('\n'), bodyHtml }
+}
+
 export function buildIntelligentUiHtmlSrcDoc(html: string, frameId: string, dark: boolean): string {
   const vars = themeCssVars(dark)
   const varCss = Object.entries(vars)
     .map(([k, v]) => `${k}:${v}`)
     .join(';')
   const safeFrameId = JSON.stringify(frameId)
+  const { headStyles, bodyHtml } = normalizeHtmlFragment(html)
   // Escape closing script tags inside user HTML shouldn't touch our head bootstrap; we inject head first.
   return `<!doctype html>
 <html lang="en" style="color-scheme:${dark ? 'dark' : 'light'}">
@@ -85,6 +113,7 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 body { padding: 14px; overflow-x: auto; }
+#hermes-iui-root { width: 100%; }
 button, input, select {
   font: inherit;
   color: var(--ink);
@@ -99,15 +128,19 @@ button {
 button:hover { border-color: var(--line-strong); }
 input[type="range"] { accent-color: var(--accent); }
 </style>
+${headStyles}
 <script>
 (function() {
   var FRAME_ID = ${safeFrameId};
   function postHeight() {
     try {
-      var h = Math.max(
-        document.documentElement ? document.documentElement.scrollHeight : 0,
-        document.body ? document.body.scrollHeight : 0
-      );
+      var root = document.getElementById('hermes-iui-root');
+      var h = root
+        ? Math.ceil(Math.max(root.getBoundingClientRect().height, root.scrollHeight)) + 28
+        : Math.max(
+            document.documentElement ? document.documentElement.scrollHeight : 0,
+            document.body ? document.body.scrollHeight : 0
+          );
       window.parent.postMessage({ type: 'hermes-iui:resize', id: FRAME_ID, height: h }, '*');
     } catch (e) {}
   }
@@ -133,8 +166,9 @@ input[type="range"] { accent-color: var(--accent); }
   window.addEventListener('load', function() {
     postHeight();
     setTimeout(postHeight, 120);
-    if (typeof ResizeObserver !== 'undefined' && document.body) {
-      new ResizeObserver(postHeight).observe(document.body);
+    var target = document.getElementById('hermes-iui-root') || document.body;
+    if (typeof ResizeObserver !== 'undefined' && target) {
+      new ResizeObserver(postHeight).observe(target);
     }
   });
   document.addEventListener('DOMContentLoaded', postHeight);
@@ -142,7 +176,9 @@ input[type="range"] { accent-color: var(--accent); }
 </script>
 </head>
 <body>
-${html}
+<div id="hermes-iui-root">
+${bodyHtml}
+</div>
 </body>
 </html>`
 }
@@ -164,6 +200,7 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
   const initialDarkRef = useRef(dark)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const rawHeightRef = useRef<number | null>(null)
   const [height, setHeight] = useState(DEFAULT_FRAME_HEIGHT)
   const [expanded, setExpanded] = useState(false)
   const [showSource, setShowSource] = useState(false)
@@ -172,11 +209,66 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
   const [inView, setInView] = useState(true)
   const { copied, copy } = useClipboardFeedback(frameId)
 
+  const useProtocolSandbox = useMemo(() => Boolean(getBridge()), [])
   const shouldMountFrame = !showSource && (closed || previewWhileStreaming) && inView
+  const fragment = useMemo(() => normalizeHtmlFragment(code), [code])
   const srcDoc = useMemo(
-    () => (shouldMountFrame ? buildIntelligentUiHtmlSrcDoc(code, frameId, initialDarkRef.current) : ''),
-    [shouldMountFrame, code, frameId]
+    () => (!useProtocolSandbox && shouldMountFrame ? buildIntelligentUiHtmlSrcDoc(code, frameId, initialDarkRef.current) : ''),
+    [useProtocolSandbox, shouldMountFrame, code, frameId]
   )
+  const frameSrc = useProtocolSandbox && shouldMountFrame ? `${HERMES_IUI_SANDBOX_URL}#${frameId}` : undefined
+  const frameReadyRef = useRef(false)
+  const lastRenderedKeyRef = useRef('')
+  const prevCodeRef = useRef(code)
+
+  // When code changes while a protocol frame is already mounted (e.g. preview-while-streaming -> final),
+  // remount the iframe for a clean global JS scope so top-level const/let declarations never collide.
+  useEffect(() => {
+    if (prevCodeRef.current !== code) {
+      prevCodeRef.current = code
+      if (useProtocolSandbox && shouldMountFrame && lastRenderedKeyRef.current) {
+        lastRenderedKeyRef.current = ''
+        frameReadyRef.current = false
+        setReloadNonce((n) => n + 1)
+      }
+    }
+  }, [code, useProtocolSandbox, shouldMountFrame])
+
+  const renderKey = `${reloadNonce}\0${code}`
+
+  const postRenderToFrame = useCallback(() => {
+    if (!useProtocolSandbox) return
+    if (lastRenderedKeyRef.current === renderKey) return
+    const win = iframeRef.current?.contentWindow
+    if (!win) return
+    try {
+      lastRenderedKeyRef.current = renderKey
+      win.postMessage(
+        {
+          type: 'hermes-iui:render',
+          id: frameId,
+          headStyles: fragment.headStyles,
+          bodyHtml: fragment.bodyHtml,
+          dark: initialDarkRef.current,
+          tokens: themeCssVars(initialDarkRef.current)
+        },
+        '*'
+      )
+    } catch {
+      lastRenderedKeyRef.current = ''
+    }
+  }, [useProtocolSandbox, renderKey, frameId, fragment.headStyles, fragment.bodyHtml])
+
+  useEffect(() => {
+    if (!shouldMountFrame) {
+      frameReadyRef.current = false
+      lastRenderedKeyRef.current = ''
+      return
+    }
+    if (useProtocolSandbox && frameReadyRef.current) {
+      postRenderToFrame()
+    }
+  }, [shouldMountFrame, useProtocolSandbox, postRenderToFrame])
 
   // Live-sync light/dark theme tokens into already-mounted sandboxed iframe without reloading state.
   useEffect(() => {
@@ -190,16 +282,21 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
     }
   }, [dark, frameId])
 
-  // Receive resize & sendPrompt messages strictly from our own iframe contentWindow.
+  // Receive ready, resize & sendPrompt messages strictly from our own iframe contentWindow.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const frameWindow = iframeRef.current?.contentWindow
       if (!frameWindow || event.source !== frameWindow) return
       const data = event.data as { type?: unknown; id?: unknown; height?: unknown; text?: unknown } | null
       if (!data || data.id !== frameId) return
-      if (data.type === 'hermes-iui:resize' && typeof data.height === 'number' && Number.isFinite(data.height)) {
+      if (data.type === 'hermes-iui:ready') {
+        frameReadyRef.current = true
+        postRenderToFrame()
+      } else if (data.type === 'hermes-iui:resize' && typeof data.height === 'number' && Number.isFinite(data.height)) {
+        const raw = Math.ceil(data.height) + 4
+        rawHeightRef.current = raw
         const cap = expanded ? EXPANDED_FRAME_HEIGHT : MAX_FRAME_HEIGHT
-        const clamped = Math.max(MIN_FRAME_HEIGHT, Math.min(cap, Math.ceil(data.height) + 4))
+        const clamped = Math.max(MIN_FRAME_HEIGHT, Math.min(cap, raw))
         setHeight(clamped)
       } else if (data.type === 'hermes-iui:prompt' && typeof data.text === 'string' && data.text.trim()) {
         onSendPrompt?.(data.text.trim().slice(0, 2000))
@@ -207,7 +304,14 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [frameId, expanded, onSendPrompt])
+  }, [frameId, expanded, onSendPrompt, postRenderToFrame])
+
+  // Re-clamp immediately when user toggles expand/collapse without waiting for a new iframe resize event.
+  useEffect(() => {
+    if (rawHeightRef.current === null) return
+    const cap = expanded ? EXPANDED_FRAME_HEIGHT : MAX_FRAME_HEIGHT
+    setHeight(Math.max(MIN_FRAME_HEIGHT, Math.min(cap, rawHeightRef.current)))
+  }, [expanded])
 
   // Pause far off-screen HTML iframes to keep long chats light on memory.
   useEffect(() => {
@@ -230,62 +334,62 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
     <div
       ref={containerRef}
       data-iui-html=""
-      className="my-2 overflow-hidden rounded-xl border border-line bg-surface shadow-soft"
+      className="group/iui relative my-2 overflow-hidden rounded-xl border border-line bg-surface shadow-soft"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-line bg-sunken/45 px-3 py-1.5 text-[11.5px] text-ink-secondary">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <Sparkles className="size-3.5 shrink-0 text-accent-600" aria-hidden />
-          <span className="truncate font-medium text-ink">{t('交互沙箱')}</span>
-          {!closed && (
-            <span className="rounded-full bg-accent-50 px-1.5 py-0.5 text-[10.5px] font-medium text-accent-700 dark:bg-accent-500/15 dark:text-accent-300">
-              {t('生成中…')}
-            </span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {!showSource && closed && (
-            <>
-              <button
-                type="button"
-                onClick={() => setReloadNonce((n) => n + 1)}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
-                title={t('重置沙箱')}
-                aria-label={t('重置沙箱')}
-              >
-                <RotateCw className="size-3" aria-hidden />
-              </button>
-              <button
-                type="button"
-                onClick={() => setExpanded((e) => !e)}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
-                title={expanded ? t('恢复默认高度') : t('展开高度')}
-                aria-label={expanded ? t('恢复默认高度') : t('展开高度')}
-              >
-                {expanded ? <Minimize2 className="size-3" aria-hidden /> : <Maximize2 className="size-3" aria-hidden />}
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowSource((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
-          >
-            <Code2 className="size-3" aria-hidden />
-            {showSource ? t('预览') : t('源码')}
-          </button>
-          <button
-            type="button"
-            onClick={() => void copy(code)}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
-          >
-            {copied ? <Check className="size-3 text-status-online-ink" aria-hidden /> : <Copy className="size-3" aria-hidden />}
-            {copied ? t('已复制') : t('复制')}
-          </button>
-        </div>
+      <div
+        className={cn(
+          'absolute top-2 right-2 z-10 flex shrink-0 items-center gap-0.5 rounded-lg border border-line bg-surface/90 p-0.5 text-[11px] text-ink-secondary shadow-soft backdrop-blur-sm transition-opacity',
+          showSource
+            ? 'opacity-100'
+            : 'pointer-events-none opacity-0 group-hover/iui:pointer-events-auto group-hover/iui:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100'
+        )}
+      >
+        {!showSource && closed && (
+          <>
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
+              title={t('重置沙箱')}
+              aria-label={t('重置沙箱')}
+            >
+              <RotateCw className="size-3" aria-hidden />
+            </button>
+            <button
+              type="button"
+              onClick={() => setExpanded((e) => !e)}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
+              title={expanded ? t('恢复默认高度') : t('展开高度')}
+              aria-label={expanded ? t('恢复默认高度') : t('展开高度')}
+            >
+              {expanded ? <Minimize2 className="size-3" aria-hidden /> : <Maximize2 className="size-3" aria-hidden />}
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          onClick={() => setShowSource((v) => !v)}
+          title={showSource ? t('预览') : t('源码')}
+          aria-label={showSource ? t('预览') : t('源码')}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
+        >
+          <Code2 className="size-3" aria-hidden />
+          {showSource && <span>{t('预览')}</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => void copy(code)}
+          title={copied ? t('已复制') : t('复制')}
+          aria-label={copied ? t('已复制') : t('复制')}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
+        >
+          {copied ? <Check className="size-3 text-status-online-ink" aria-hidden /> : <Copy className="size-3" aria-hidden />}
+          {copied && <span>{t('已复制')}</span>}
+        </button>
       </div>
 
       {showSource ? (
-        <pre className="max-h-[420px] overflow-auto bg-sunken/30 p-3 font-mono text-[12px] leading-[1.55] text-ink">
+        <pre className="max-h-[420px] overflow-auto bg-sunken/30 p-3 pt-9 font-mono text-[12px] leading-[1.55] text-ink">
           <code>{code}</code>
         </pre>
       ) : !closed && !previewWhileStreaming ? (
@@ -313,7 +417,7 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
           data-file-drop-preview-iframe=""
           title={t('Intelligent UI 交互沙箱')}
           sandbox="allow-scripts"
-          srcDoc={srcDoc}
+          {...(frameSrc ? { src: frameSrc, onLoad: postRenderToFrame } : { srcDoc })}
           style={{ height }}
           className={cn('block w-full border-0 bg-transparent transition-[height] duration-150')}
         />
