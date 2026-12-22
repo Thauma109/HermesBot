@@ -2,18 +2,20 @@ import AppKit
 import HermesCore
 import SwiftUI
 
-// MARK: - Native macOS AppDelegate (Hide on Close, Dock Reopen, Sleep/Unlock Wake)
+// MARK: - Native macOS AppDelegate (Frameless Electron-parity Window, Hide on Close, Shortcuts, Wake & Focus Sync)
 
 @MainActor
 final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var onSystemWake: (() -> Void)?
     var onDidBecomeActive: (() -> Void)?
     var onWillTerminate: (() -> Void)?
+    var onKeyEvent: ((NSEvent) -> Bool)?
+
     private var lastWakeAt: Date = .distantPast
     private var isQuitting = false
+    private var keyMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Ensure standard foreground macOS app behavior even when launched via `swift run`.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
@@ -36,8 +38,17 @@ final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             object: nil
         )
 
+        // Local shortcut monitor for ⌘1-9, ⌥↑/⌥↓ (mirrors Electron src/renderer/src/lib/shortcuts.ts)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if self.onKeyEvent?(event) == true {
+                return nil
+            }
+            return event
+        }
+
         DispatchQueue.main.async { [weak self] in
-            self?.attachCloseDelegateToMainWindow()
+            self?.configureMainWindows()
         }
     }
 
@@ -47,11 +58,14 @@ final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     func applicationWillTerminate(_ notification: Notification) {
         isQuitting = true
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
         onWillTerminate?()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        // Stay alive in Dock so Hermes WebSocket sessions stay connected, matching Electron index.ts
         false
     }
 
@@ -67,23 +81,32 @@ final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if isQuitting { return true }
-        // Hide window instead of destroying WebSocket state
         sender.orderOut(nil)
         return false
     }
 
     @objc private func handleWindowDidBecomeMain(_ notification: Notification) {
-        if let window = notification.object as? NSWindow, window.canBecomeMain, window.delegate == nil {
-            window.delegate = self
+        if let window = notification.object as? NSWindow, window.canBecomeMain {
+            configureWindowChrome(window)
         }
     }
 
-    private func attachCloseDelegateToMainWindow() {
+    private func configureMainWindows() {
         for window in NSApp.windows where window.canBecomeMain {
-            if window.delegate == nil {
-                window.delegate = self
-            }
+            configureWindowChrome(window)
         }
+    }
+
+    private func configureWindowChrome(_ window: NSWindow) {
+        if window.delegate == nil {
+            window.delegate = self
+        }
+        // Match Electron hiddenInset frameless macOS chrome
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask.insert(.fullSizeContentView)
+        window.isMovableByWindowBackground = false
+        window.toolbar = nil
     }
 
     @objc private func handleWakeNotification() {
@@ -94,77 +117,116 @@ final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 }
 
-// MARK: - Root Three-Pane macOS Window
+// MARK: - Root Three-Pane Frameless AppShell (1:1 Parity with Electron src/renderer/src/components/layout/AppShell.tsx)
 
 struct MainWorkspaceView: View {
     @Bindable var store: WorkspaceStore
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var inspectorPresented: Bool = true
+    @State private var sidebarWidth: CGFloat = HermesTheme.sidebarDefaultWidth
+    @State private var sidebarCollapsed: Bool = false
+    @State private var infoPanelWidth: CGFloat = HermesTheme.infoPanelDefaultWidth
+    @State private var inspectorPresented: Bool = false
+
     @State private var showConnectSheet: Bool = false
     @State private var showCreateGroupSheet: Bool = false
     @State private var showCommandPalette: Bool = false
     @State private var showGatewayConfigSheet: Bool = false
     @State private var gatewayConfigInitialBotId: String?
+    @State private var gatewayConfigInitialTab: GatewayConfigTab = .models
     @State private var avatarEditorBot: BotProfile?
+
+    private var effectiveSidebarWidth: CGFloat {
+        sidebarCollapsed ? HermesTheme.sidebarCollapsedWidth : sidebarWidth
+    }
 
     var body: some View {
         let l = store.l10n
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView(
-                store: store,
-                showConnectSheet: $showConnectSheet,
-                showCreateGroupSheet: $showCreateGroupSheet,
-                avatarEditorBot: $avatarEditorBot
-            )
-            .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 340)
-        } detail: {
-            if let room = store.selectedGroupRoom {
-                GroupChatView(
+        HStack(spacing: 0) {
+            // Left Pane — Sidebar (#F5F5F5 light / #0E0E0E dark)
+            ZStack(alignment: .trailing) {
+                SidebarView(
                     store: store,
-                    room: room,
-                    inspectorPresented: $inspectorPresented
-                )
-                .inspector(isPresented: $inspectorPresented) {
-                    GroupInspectorView(store: store, room: room)
-                }
-            } else if let bot = store.selectedBot {
-                ChatView(
-                    store: store,
-                    bot: bot,
-                    inspectorPresented: $inspectorPresented,
+                    collapsed: sidebarCollapsed,
+                    showConnectSheet: $showConnectSheet,
+                    showCreateGroupSheet: $showCreateGroupSheet,
+                    showCommandPalette: $showCommandPalette,
                     avatarEditorBot: $avatarEditorBot
                 )
-                .inspector(isPresented: $inspectorPresented) {
-                    InspectorView(
-                        store: store,
-                        bot: bot,
-                        avatarEditorBot: $avatarEditorBot
-                    )
-                }
-            } else {
-                VStack(spacing: 16) {
-                    HermesFaceView(
-                        avatar: BotAvatarConfig(shape: "squircle", color: "violet", eyes: .auto),
-                        state: .idle,
-                        size: 78
-                    )
-                    Text("Hermes Bot")
-                        .font(.system(size: 22, weight: .bold))
-                    Text(l.t("轻快克制的原生 macOS Hermes Agent 客户端", "Lightweight native macOS desktop client for Hermes Agent"))
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.secondary)
-                    Button {
-                        showConnectSheet = true
-                    } label: {
-                        Label(l.t("接入 Hermes 网关", "Connect Hermes Gateway"), systemImage: "plus.circle.fill")
+                .frame(width: effectiveSidebarWidth)
+                .background(HermesTheme.canvas)
+
+                // Hairline right divider + drag resize handle (auto-collapses < 176pt like AppShell.tsx)
+                PaneResizeHandle(side: .right) { delta in
+                    let base = sidebarCollapsed ? HermesTheme.sidebarCollapsedWidth : sidebarWidth
+                    let candidate = base + delta
+                    if candidate < HermesTheme.sidebarCollapseThreshold {
+                        sidebarCollapsed = true
+                    } else {
+                        sidebarCollapsed = false
+                        sidebarWidth = min(max(candidate, HermesTheme.sidebarMinWidth), HermesTheme.sidebarMaxWidth)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                } onDoubleClick: {
+                    sidebarCollapsed = false
+                    sidebarWidth = HermesTheme.sidebarDefaultWidth
+                }
+            }
+            .frame(width: effectiveSidebarWidth)
+
+            // Center + Right Panes (#FCFCFC light / #121212 dark)
+            HStack(spacing: 0) {
+                Group {
+                    if let room = store.selectedGroupRoom {
+                        GroupChatView(
+                            store: store,
+                            room: room,
+                            inspectorPresented: $inspectorPresented
+                        )
+                    } else if let bot = store.selectedBot {
+                        ChatView(
+                            store: store,
+                            bot: bot,
+                            inspectorPresented: $inspectorPresented,
+                            avatarEditorBot: $avatarEditorBot
+                        )
+                    } else {
+                        welcomeEmptyView(l: l)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(HermesTheme.main)
+
+                if inspectorPresented && (store.selectedBot != nil || store.selectedGroupRoom != nil) {
+                    ZStack(alignment: .leading) {
+                        Group {
+                            if let room = store.selectedGroupRoom {
+                                GroupInspectorView(store: store, room: room)
+                            } else if let bot = store.selectedBot {
+                                InspectorView(
+                                    store: store,
+                                    bot: bot,
+                                    isPresented: $inspectorPresented,
+                                    avatarEditorBot: $avatarEditorBot
+                                )
+                            }
+                        }
+                        .frame(width: infoPanelWidth)
+                        .background(HermesTheme.main)
+
+                        PaneResizeHandle(side: .left) { delta in
+                            let candidate = infoPanelWidth - delta
+                            infoPanelWidth = min(max(candidate, HermesTheme.infoPanelMinWidth), HermesTheme.infoPanelMaxWidth)
+                        } onDoubleClick: {
+                            infoPanelWidth = HermesTheme.infoPanelDefaultWidth
+                        }
+                    }
+                    .frame(width: infoPanelWidth)
+                    .transition(.opacity)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(HermesTheme.main)
         }
-        .frame(minWidth: 920, minHeight: 620)
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(minWidth: 960, minHeight: 620)
         .sheet(isPresented: $showConnectSheet) {
             ConnectGatewaySheet(store: store)
         }
@@ -175,7 +237,11 @@ struct MainWorkspaceView: View {
             CommandPaletteSheet(store: store, showConnectSheet: $showConnectSheet)
         }
         .sheet(isPresented: $showGatewayConfigSheet) {
-            GatewayConfigSheet(store: store, initialBotId: gatewayConfigInitialBotId ?? store.selectedBot?.id)
+            GatewayConfigSheet(
+                store: store,
+                initialBotId: gatewayConfigInitialBotId ?? store.selectedBot?.id,
+                initialTab: gatewayConfigInitialTab
+            )
         }
         .sheet(item: $avatarEditorBot) { bot in
             BotAvatarStudioSheet(store: store, bot: bot)
@@ -187,14 +253,109 @@ struct MainWorkspaceView: View {
             showConnectSheet = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .hermesToggleInspector)) { _ in
-            inspectorPresented.toggle()
+            withAnimation(.easeOut(duration: 0.16)) {
+                inspectorPresented.toggle()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .hermesOpenGatewayConfig)) { note in
-            gatewayConfigInitialBotId = note.object as? String
+            if let payload = note.object as? GatewayConfigLaunchPayload {
+                gatewayConfigInitialBotId = payload.botId
+                gatewayConfigInitialTab = payload.tab
+            } else {
+                gatewayConfigInitialBotId = note.object as? String
+                gatewayConfigInitialTab = .models
+            }
             showGatewayConfigSheet = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .hermesOpenCreateGroup)) { _ in
             showCreateGroupSheet = true
+        }
+    }
+
+    @ViewBuilder
+    private func welcomeEmptyView(l: L10n) -> some View {
+        VStack(spacing: 16) {
+            WindowDragArea().frame(height: HermesTheme.headerHeight)
+            Spacer()
+            HermesFaceView(
+                avatar: BotAvatarConfig(shape: "squircle", color: "violet", eyes: .auto),
+                state: .idle,
+                size: 72
+            )
+            Text("Hermes Bot")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(HermesTheme.ink)
+            Text(l.t("接入 Hermes Dashboard 或 API Server 开始对话", "Connect a Hermes Dashboard or API Server to start chatting"))
+                .font(.system(size: 13))
+                .foregroundStyle(HermesTheme.inkMuted)
+            Button {
+                showConnectSheet = true
+            } label: {
+                Text(l.t("连接 Hermes", "Connect Hermes"))
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(HermesTheme.bubbleUserInk)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .background(HermesTheme.ink)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+public struct GatewayConfigLaunchPayload {
+    public let botId: String?
+    public let tab: GatewayConfigTab
+    public init(botId: String?, tab: GatewayConfigTab = .models) {
+        self.botId = botId
+        self.tab = tab
+    }
+}
+
+private struct PaneResizeHandle: View {
+    enum Side { case left, right }
+    let side: Side
+    let onDragDelta: (CGFloat) -> Void
+    let onDoubleClick: () -> Void
+
+    @State private var isHovered = false
+    @State private var isDragging = false
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(HermesTheme.line)
+                .frame(width: 0.5)
+            Rectangle()
+                .fill(isDragging ? HermesTheme.accent600 : (isHovered ? HermesTheme.lineStrong : Color.clear))
+                .frame(width: 2)
+                .clipShape(Capsule())
+        }
+        .frame(width: 6)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 2)
+                .onChanged { value in
+                    isDragging = true
+                    onDragDelta(value.translation.width)
+                }
+                .onEnded { _ in
+                    isDragging = false
+                }
+        )
+        .onTapGesture(count: 2) {
+            onDoubleClick()
         }
     }
 }
@@ -206,6 +367,7 @@ extension Notification.Name {
     static let hermesOpenGatewayConfig = Notification.Name("hermes.openGatewayConfig")
     static let hermesOpenCreateGroup = Notification.Name("hermes.openCreateGroup")
     static let hermesExportCurrentChat = Notification.Name("hermes.exportCurrentChat")
+    static let hermesFocusComposer = Notification.Name("hermes.focusComposer")
 }
 
 // MARK: - App Entry Point
@@ -228,17 +390,45 @@ struct HermesBotMacApp: App {
                     appDelegate.onWillTerminate = { [store] in
                         store.flushSaveNow()
                     }
+                    // Global shortcuts matching Electron src/renderer/src/lib/shortcuts.ts:
+                    // ⌘1–⌘9 switch bots + focus composer, ⌥↑/⌥↓ adjacent bot, ⌘I toggle details
+                    appDelegate.onKeyEvent = { [store] event in
+                        // Ignore while a modal sheet is open
+                        if let keyWin = NSApp.keyWindow, keyWin.isSheet || keyWin.sheetParent != nil {
+                            return false
+                        }
+                        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                        if mods == .command, let chars = event.charactersIgnoringModifiers, chars.count == 1,
+                           let digit = Int(chars), digit >= 1, digit <= 9 {
+                            if store.selectBot(atSidebarIndex: digit - 1) {
+                                NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
+                                return true
+                            }
+                        }
+                        if mods == .option {
+                            // Avoid intercepting Option+Up/Down inside editable text views
+                            let isEditingText = (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true
+                            if !isEditingText {
+                                if event.keyCode == 126 { // Up Arrow
+                                    if store.selectAdjacentBot(delta: -1) { return true }
+                                } else if event.keyCode == 125 { // Down Arrow
+                                    if store.selectAdjacentBot(delta: 1) { return true }
+                                }
+                            }
+                        }
+                        return false
+                    }
                     await store.hydrate()
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .windowToolbarStyle(.unified)
         .defaultSize(width: 1120, height: 740)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button(store.l10n.t("新建对话", "New Chat")) {
                     if let bot = store.selectedBot {
                         store.createNewSession(for: bot.id)
+                        NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
                     }
                 }
                 .keyboardShortcut("n", modifiers: .command)
@@ -264,23 +454,34 @@ struct HermesBotMacApp: App {
                     NotificationCenter.default.post(name: .hermesExportCurrentChat, object: nil)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+            }
 
-                Button(store.l10n.t("网关配置…", "Gateway Configuration…")) {
-                    NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: nil)
-                }
-                .keyboardShortcut(",", modifiers: [.command, .shift])
-
-                Button(store.l10n.t("命令面板", "Command Palette")) {
+            CommandMenu(store.l10n.t("导航", "Navigate")) {
+                Button(store.l10n.t("快速搜索与切换 Bot", "Quick Search & Switch Bot")) {
                     NotificationCenter.default.post(name: .hermesOpenCommandPalette, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: .command)
-            }
 
-            CommandGroup(after: .sidebar) {
-                Button(store.l10n.t("切换详情与进度栏", "Toggle Inspector")) {
+                Button(store.l10n.t("显示 / 隐藏详情栏", "Toggle Details Panel")) {
                     NotificationCenter.default.post(name: .hermesToggleInspector, object: nil)
                 }
-                .keyboardShortcut("i", modifiers: [.command, .shift])
+                .keyboardShortcut("i", modifiers: .command)
+
+                Button(store.l10n.t("Hermes 网关配置…", "Hermes Gateway Configuration…")) {
+                    NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: store.selectedBot?.id)
+                }
+                .keyboardShortcut(",", modifiers: [.command, .shift])
+
+                Divider()
+
+                ForEach(1...9, id: \.self) { num in
+                    Button(store.l10n.t("切换到第 \(num) 个 Bot", "Switch to Bot \(num)")) {
+                        if store.selectBot(atSidebarIndex: num - 1) {
+                            NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
+                        }
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(num)")), modifiers: .command)
+                }
             }
         }
 

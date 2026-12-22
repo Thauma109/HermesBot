@@ -324,5 +324,35 @@ final class SessionSyncAndTranscriptTests: XCTestCase {
         let pinnedCalls = await mock.pinnedUpdates
         XCTAssertEqual(pinnedCalls.first?.sessionId, "sess-a-2")
         XCTAssertEqual(pinnedCalls.first?.pinned, true)
+
+        // 5. ⌘1–⌘9 sidebar index switching and ⌥↑/⌥↓ adjacent switching
+        XCTAssertTrue(store.selectBot(atSidebarIndex: 1))
+        XCTAssertEqual(store.selectedBotId, botB.id)
+        XCTAssertTrue(store.selectBot(atSidebarIndex: 0))
+        XCTAssertEqual(store.selectedBotId, botA.id)
+        XCTAssertTrue(store.selectAdjacentBot(delta: 1))
+        XCTAssertEqual(store.selectedBotId, botB.id)
+        XCTAssertFalse(store.selectBot(atSidebarIndex: 8))
+    }
+
+    func testUntitledSessionIsNeverFalselyClassifiedAsCanonicalBotChat() {
+        let rows: [[String: Any]] = [
+            ["id": "untitled-1", "title": "", "last_active": "2026-06-01 12:00:00"],
+            ["id": "cron-1", "title": "Bot Chat", "source": "cron", "last_active": "2026-06-01 11:00:00"],
+            ["id": "archived-main", "title": "Bot Chat", "archived": true, "last_active": "2026-06-01 10:00:00"],
+            ["id": "real-main", "root_title": "Bot Chat", "title": "", "hidden": true, "last_active": "2026-06-01 09:00:00"]
+        ]
+        let mapped = VisibleSessionRowMapper.mapRows(rows)
+        let untitled = mapped.first(where: { $0.id == "untitled-1" })
+        let cron = mapped.first(where: { $0.id == "cron-1" })
+        let archived = mapped.first(where: { $0.id == "archived-main" })
+        let realMain = mapped.first(where: { $0.id == "real-main" })
+
+        XCTAssertEqual(untitled?.title, "")
+        XCTAssertEqual(untitled?.isCanonicalBotChat, false)
+        XCTAssertEqual(cron?.isCanonicalBotChat, false)
+        XCTAssertEqual(archived?.isCanonicalBotChat, false)
+        XCTAssertEqual(realMain?.title, "Bot Chat")
+        XCTAssertEqual(realMain?.isCanonicalBotChat, true)
     }
 }

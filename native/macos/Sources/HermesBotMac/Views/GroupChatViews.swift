@@ -44,6 +44,82 @@ public struct GroupChatView: View {
     public var body: some View {
         let l = store.l10n
         VStack(spacing: 0) {
+            // Frameless centered capsule header matching ChatView / Electron PaneHeader
+            ZStack {
+                WindowDragArea()
+                HStack(spacing: 4) {
+                    Spacer()
+                    if driver?.working == true {
+                        Button {
+                            Task { await store.stopGroupRoom(roomKey: room.id) }
+                        } label: {
+                            Image(systemName: "stop.circle")
+                                .font(.system(size: 14))
+                                .foregroundStyle(HermesTheme.statusError)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .help(l.t("停止讨论", "Stop"))
+                    }
+                    Button {
+                        Task { await store.refreshGroupRoom(roomKey: room.id) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13))
+                            .foregroundStyle(HermesTheme.inkSecondary)
+                            .frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .help(l.t("刷新", "Refresh"))
+
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            inspectorPresented.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "sidebar.right")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(HermesTheme.inkSecondary)
+                            .frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .help(l.t("群聊详情 (⌘I)", "Group Info (⌘I)"))
+                }
+                .padding(.trailing, 12)
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        inspectorPresented.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "person.2.fill")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(HermesTheme.accent600)
+                            .frame(width: 28, height: 28)
+                            .background(HermesTheme.accentSoft, in: Circle())
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(room.name)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(HermesTheme.ink)
+                                .lineLimit(1)
+                            Text(l.t("\(room.members.count) 位成员", "\(room.members.count) members"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(HermesTheme.inkMuted)
+                        }
+                    }
+                    .padding(.leading, 6)
+                    .padding(.trailing, 14)
+                    .frame(height: 40)
+                    .background(HermesTheme.composer, in: Capsule())
+                    .overlay(Capsule().stroke(HermesTheme.ring, lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(height: HermesTheme.headerHeight)
+            .padding(.top, 4)
+
             if let error = store.bannerError, !error.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -144,43 +220,7 @@ public struct GroupChatView: View {
                 await store.refreshGroupRoom(roomKey: room.id)
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                HStack(spacing: 8) {
-                    Image(systemName: "person.3.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Color.accentColor)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(room.name).font(.system(size: 13.5, weight: .semibold))
-                        Text(l.t("\(room.members.count) 位成员", "\(room.members.count) members"))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    Task { await store.refreshGroupRoom(roomKey: room.id) }
-                } label: {
-                    Label(l.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
-                }
-
-                if driver?.working == true {
-                    Button {
-                        Task { await store.stopGroupRoom(roomKey: room.id) }
-                    } label: {
-                        Label(l.t("停止讨论", "Stop"), systemImage: "stop.circle")
-                    }
-                }
-
-                Button {
-                    inspectorPresented.toggle()
-                } label: {
-                    Label(l.t("群聊详情", "Group Info"), systemImage: "sidebar.right")
-                }
-            }
-        }
+        .background(HermesTheme.main)
     }
 
     @ViewBuilder
@@ -214,11 +254,11 @@ public struct GroupChatView: View {
 
                 if let text = event.text, !text.isEmpty {
                     HermesMarkdownView(text: text, isUserBubble: isUser)
-                        .foregroundStyle(isUser ? Color.white : Color.primary)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 9)
-                        .background(isUser ? Color.accentColor : Color.primary.opacity(0.045))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(isUser ? HermesTheme.bubbleUserInk : HermesTheme.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(isUser ? HermesTheme.bubbleUser : HermesTheme.bubble)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
 
                 if !event.attachments.isEmpty {

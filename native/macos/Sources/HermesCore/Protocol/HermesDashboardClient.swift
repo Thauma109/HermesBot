@@ -706,7 +706,6 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
             if JSONHelper.str(first["scope"]) == "stored" {
                 var liveParams = baseParams
                 liveParams["scope"] = "live"
-                var extraRows: [SessionSummary] = []
                 if let live = try? await callSocketWithAuthRetry(
                     accountId: accountId,
                     baseURL: baseURL,
@@ -714,38 +713,38 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
                     method: "session.list",
                     params: liveParams
                 ) {
-                    extraRows.append(contentsOf: VisibleSessionRowMapper.mapRows(
+                    let liveRows = VisibleSessionRowMapper.mapRows(
                         JSONHelper.array(live["sessions"] ?? live["items"] ?? live["data"]).map(JSONHelper.dict)
-                    ))
-                }
-                // Also ensure canonical "Bot Chat" is discovered even when older than the first stored page
-                let combinedSoFar = extraRows + rows
-                if !combinedSoFar.contains(where: \.isCanonicalBotChat) {
-                    if let byTitle = try? await callSocketWithAuthRetry(
-                        accountId: accountId,
-                        baseURL: baseURL,
-                        proxy: proxy,
-                        method: "session.list",
-                        params: ["profile": profile, "title": "Bot Chat"]
-                    ) {
-                        let titledRows = VisibleSessionRowMapper.mapRows(
-                            JSONHelper.array(byTitle["sessions"] ?? byTitle["items"] ?? byTitle["data"]).map(JSONHelper.dict)
-                        )
-                        if let canonical = titledRows.first(where: \.isCanonicalBotChat) {
-                            extraRows.append(canonical)
+                    )
+                    if !liveRows.isEmpty {
+                        var seen: Set<String> = []
+                        var merged: [SessionSummary] = []
+                        for row in liveRows + rows {
+                            guard seen.insert(row.id).inserted else { continue }
+                            merged.append(row)
+                            if merged.count >= safeLimit { break }
                         }
+                        rows = VisibleSessionRowMapper.sortRows(merged)
                     }
                 }
-                if !extraRows.isEmpty {
-                    var seen: Set<String> = []
-                    var merged: [SessionSummary] = []
-                    for row in extraRows + rows {
-                        guard seen.insert(row.id).inserted else { continue }
-                        merged.append(row)
-                        if merged.count >= safeLimit { break }
-                    }
-                    rows = VisibleSessionRowMapper.sortRows(merged)
+            }
+
+            // Canonical "Bot Chat" sessions are marked hidden=true on v1.0.0 gateways,
+            // so `include_hidden: false` excludes them. Run the dedicated mainOnly discovery
+            // mirroring `listSessions(..., mainOnly = true)` in `hermesDashboardSessionData.ts`.
+            if !rows.contains(where: \.isCanonicalBotChat),
+               let canonicalMain = await discoverMainSession(
+                   accountId: accountId,
+                   baseURL: baseURL,
+                   profile: profile,
+                   proxy: proxy
+               ) {
+                var seen: Set<String> = [canonicalMain.id]
+                var merged: [SessionSummary] = [canonicalMain]
+                for row in rows where seen.insert(row.id).inserted {
+                    merged.append(row)
                 }
+                rows = merged
             }
             return rows
         } catch {
@@ -764,6 +763,113 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
                 return VisibleSessionRowMapper.mapRows(items)
             }
         }
+    }
+
+    /// Discovers the canonical `Bot Chat` main session for a profile, mirroring
+    /// `listSessions(..., limit=200, mainOnly=true)` in `src/main/hermes/hermesDashboardSessionData.ts`.
+    public func discoverMainSession(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async -> SessionSummary? {
+        let baseParams: [String: Any] = [
+            "profile": profile,
+            "limit": 200,
+            "include_hidden": true
+        ]
+        var storedParams = baseParams
+        storedParams["scope"] = "stored"
+        let first: [String: Any]
+        do {
+            first = try await callSocketWithAuthRetry(
+                accountId: accountId,
+                baseURL: baseURL,
+                proxy: proxy,
+                method: "session.list",
+                params: storedParams
+            )
+        } catch let err as HermesError where Self.isListScopeFallbackError(err) {
+            guard let fallback = try? await callSocketWithAuthRetry(
+                accountId: accountId,
+                baseURL: baseURL,
+                proxy: proxy,
+                method: "session.list",
+                params: baseParams
+            ) else { return nil }
+            first = fallback
+        } catch {
+            return nil
+        }
+
+        let rawItems = JSONHelper.array(first["sessions"] ?? first["items"] ?? first["data"]).map(JSONHelper.dict)
+        let rows = VisibleSessionRowMapper.mapRows(rawItems)
+        if let match = rows.first(where: \.isCanonicalBotChat) {
+            return match
+        }
+
+        if JSONHelper.str(first["scope"]) == "stored" {
+            // On v1.0.0 gateways, scope='stored' omits currently live canonical Bot Chat sessions.
+            // Query explicitly by title='Bot Chat', falling back to scope='live' with include_hidden=true.
+            do {
+                let byTitle = try await callSocketWithAuthRetry(
+                    accountId: accountId,
+                    baseURL: baseURL,
+                    proxy: proxy,
+                    method: "session.list",
+                    params: ["profile": profile, "title": "Bot Chat"]
+                )
+                let titledRows = VisibleSessionRowMapper.mapRows(
+                    JSONHelper.array(byTitle["sessions"] ?? byTitle["items"] ?? byTitle["data"]).map(JSONHelper.dict)
+                )
+                if let match = titledRows.first(where: \.isCanonicalBotChat) {
+                    return match
+                }
+            } catch let err as HermesError where Self.isListScopeFallbackError(err) {
+                var liveParams = baseParams
+                liveParams["scope"] = "live"
+                if let live = try? await callSocketWithAuthRetry(
+                    accountId: accountId,
+                    baseURL: baseURL,
+                    proxy: proxy,
+                    method: "session.list",
+                    params: liveParams
+                ) {
+                    let liveRows = VisibleSessionRowMapper.mapRows(
+                        JSONHelper.array(live["sessions"] ?? live["items"] ?? live["data"]).map(JSONHelper.dict)
+                    )
+                    if let match = liveRows.first(where: \.isCanonicalBotChat) {
+                        return match
+                    }
+                }
+            } catch {
+                return nil
+            }
+            return nil
+        }
+
+        // Legacy gateways: canonical Bot Chat can be older than the RPC window -> REST fallback
+        if rawItems.count >= 200 {
+            let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
+            if let res = try? await withFreshAuth(accountId: accountId, baseURL: baseURL, proxy: proxy, operation: { token in
+                let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
+                defer { session.invalidateAndCancel() }
+                return try await jsonRequest(
+                    session: session,
+                    url: "\(baseURL)/api/sessions?profile=\(encodedProfile)&limit=200&archived=exclude&order=recent",
+                    method: "GET",
+                    headers: ["Authorization": "Bearer \(token)"]
+                )
+            }) {
+                let restRows = VisibleSessionRowMapper.mapRows(
+                    JSONHelper.array(res["sessions"] ?? res["items"] ?? res["data"]).map(JSONHelper.dict)
+                )
+                if let match = restRows.first(where: \.isCanonicalBotChat) {
+                    return match
+                }
+            }
+        }
+        return nil
     }
 
     public func getSessionMessages(

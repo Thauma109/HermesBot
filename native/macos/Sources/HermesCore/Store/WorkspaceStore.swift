@@ -559,6 +559,41 @@ public final class WorkspaceStore {
         scheduleSave()
     }
 
+    /// Returns bots in the exact visual sidebar order (grouped in display order) for ⌘1–⌘9 & ⌥↑/⌥↓ shortcuts.
+    public var sidebarOrderedBots: [BotProfile] {
+        var order: [String] = []
+        var grouped: [String: [BotProfile]] = [:]
+        for bot in bots {
+            if grouped[bot.groupName] == nil {
+                order.append(bot.groupName)
+            }
+            grouped[bot.groupName, default: []].append(bot)
+        }
+        return order.flatMap { grouped[$0] ?? [] }
+    }
+
+    @discardableResult
+    public func selectBot(atSidebarIndex index: Int) -> Bool {
+        let ordered = sidebarOrderedBots
+        guard index >= 0, index < ordered.count else { return false }
+        selectBot(ordered[index].id)
+        return true
+    }
+
+    @discardableResult
+    public func selectAdjacentBot(delta: Int) -> Bool {
+        let ordered = sidebarOrderedBots
+        guard !ordered.isEmpty else { return false }
+        if let currentId = selectedBotId,
+           let currentIdx = ordered.firstIndex(where: { $0.id == currentId }) {
+            let nextIdx = (currentIdx + delta + ordered.count) % ordered.count
+            selectBot(ordered[nextIdx].id)
+            return true
+        }
+        selectBot(ordered[0].id)
+        return true
+    }
+
     // MARK: - Multi-Bot Group Chats (Phase 3)
 
     public func selectGroupRoom(_ roomKey: String) {
@@ -980,10 +1015,17 @@ public final class WorkspaceStore {
             }
             guard isLoginCurrent(accountId: acc.id, version: version) else { return }
             let filtered = list.filter { !historyGuard.isDeleted(accountId: acc.id, sessionId: $0.id) }
+            // Keep canonical "Bot Chat" pinned at the top of non-draft sessions (matches HermesSessionsSection.tsx:137)
+            let orderedRemote: [SessionSummary] = {
+                if let main = filtered.first(where: \.isCanonicalBotChat) {
+                    return [main] + filtered.filter { $0.id != main.id }
+                }
+                return filtered
+            }()
             // Preserve active draft session if present
             let existingDrafts = (sessionsByBot[bot.id] ?? []).filter(\.isDraft)
             let draftIds = Set(existingDrafts.map(\.id))
-            let mergedSessions = existingDrafts + filtered.filter { !draftIds.contains($0.id) }
+            let mergedSessions = existingDrafts + orderedRemote.filter { !draftIds.contains($0.id) }
             sessionsByBot[bot.id] = mergedSessions
 
             // Read latest bot record after await so we don't inspect a stale struct snapshot
