@@ -4,6 +4,7 @@ import SwiftUI
 public struct SidebarView: View {
     @Bindable var store: WorkspaceStore
     @Binding var showConnectSheet: Bool
+    @Binding var showCreateGroupSheet: Bool
     @Binding var avatarEditorBot: BotProfile?
     @State private var searchQuery = ""
 
@@ -84,12 +85,53 @@ public struct SidebarView: View {
                     Spacer()
                 }
             } else {
-                List(selection: Binding(
-                    get: { store.selectedBotId },
-                    set: { newId in
-                        if let newId { store.selectBot(newId) }
+                List(selection: Binding<String?>(
+                    get: { store.selectedGroupRoomId.map { "group::\($0)" } ?? store.selectedBotId.map { "bot::\($0)" } },
+                    set: { newTag in
+                        guard let newTag else { return }
+                        if newTag.hasPrefix("group::") {
+                            store.selectGroupRoom(String(newTag.dropFirst(7)))
+                        } else if newTag.hasPrefix("bot::") {
+                            store.selectBot(String(newTag.dropFirst(5)))
+                        }
                     }
                 )) {
+                    if !store.groupRooms.isEmpty || store.accounts.contains(where: { $0.authMode == .dashboard && $0.signedIn }) {
+                        Section {
+                            ForEach(store.groupRooms) { room in
+                                HStack(spacing: 8) {
+                                    Image(systemName: "person.3.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Color.accentColor)
+                                        .frame(width: 28, height: 28)
+                                        .background(Color.accentColor.opacity(0.12))
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(room.name)
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .lineLimit(1)
+                                        Text(l.t("\(room.members.count) 位成员", "\(room.members.count) members"))
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 2)
+                                .tag("group::\(room.id)")
+                            }
+                            Button {
+                                showCreateGroupSheet = true
+                            } label: {
+                                Label(l.t("新建群聊…", "New Group Chat…"), systemImage: "plus.bubble")
+                                    .font(.system(size: 12))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                        } header: {
+                            Text(l.t("多 Bot 群聊", "Group Chats"))
+                        }
+                    }
+
                     ForEach(groupedBots, id: \.group) { section in
                         Section(section.group) {
                             ForEach(section.items) { bot in
@@ -99,7 +141,7 @@ public struct SidebarView: View {
                                     isStreaming: store.streamingBotIds.contains(bot.id),
                                     hasPendingApproval: !(store.approvalsByBot[bot.id]?.isEmpty ?? true)
                                 )
-                                .tag(bot.id)
+                                .tag("bot::\(bot.id)")
                                 .contextMenu {
                                     Button(l.t("新建对话", "New Chat")) {
                                         store.selectBot(bot.id)

@@ -14,6 +14,11 @@ public final class WorkspaceStore {
     public var accounts: [AccountRecord] = []
     public var bots: [BotProfile] = []
     public var selectedBotId: String?
+    public var groupRooms: [GroupChatRoom] = []
+    public var selectedGroupRoomId: String?
+    public var groupStatesByRoom: [String: GroupChatState] = [:]
+    public var groupEventsByRoom: [String: [GroupChatEvent]] = [:]
+    public var groupCursorsByRoom: [String: Int] = [:]
     public var sessionsByBot: [String: [SessionSummary]] = [:]
     public var messagesByScope: [String: [ChatMessage]] = [:]
     public var paginationByScope: [String: SessionPaginationState] = [:]
@@ -55,6 +60,7 @@ public final class WorkspaceStore {
     }
 
     private let dashboardClient: any DashboardGatewayProtocol
+    private let groupClient: (any GroupChatGatewayProtocol)?
     private let apiClient: any APIGatewayProtocol
     private let keychain: KeychainStore
     private let persistence: WorkspacePersistence
@@ -62,16 +68,23 @@ public final class WorkspaceStore {
 
     public init(
         dashboardClient: any DashboardGatewayProtocol = HermesDashboardClient(),
+        groupClient: (any GroupChatGatewayProtocol)? = nil,
         apiClient: any APIGatewayProtocol = HermesAPIClient(),
         keychain: KeychainStore = .shared,
         persistence: WorkspacePersistence = WorkspacePersistence(),
         mediaStore: AuthenticatedMediaStore = AuthenticatedMediaStore()
     ) {
         self.dashboardClient = dashboardClient
+        self.groupClient = groupClient ?? (dashboardClient as? any GroupChatGatewayProtocol)
         self.apiClient = apiClient
         self.keychain = keychain
         self.persistence = persistence
         self.mediaStore = mediaStore
+    }
+
+    public var selectedGroupRoom: GroupChatRoom? {
+        guard let id = selectedGroupRoomId else { return nil }
+        return groupRooms.first { $0.id == id }
     }
 
     public var l10n: L10n { L10n(language: preferences.language) }
@@ -361,6 +374,9 @@ public final class WorkspaceStore {
         if selectedBotId == nil || !bots.contains(where: { $0.id == selectedBotId }) {
             selectedBotId = bots.first?.id
         }
+        Task { [weak self] in
+            await self?.refreshGroupChats(accountId: accountId)
+        }
         scheduleSave()
     }
 
@@ -387,6 +403,16 @@ public final class WorkspaceStore {
             }
         }
         bots.removeAll { $0.accountId == accountId }
+        let removedRoomIds = Set(groupRooms.filter { $0.accountId == accountId }.map(\.id))
+        groupRooms.removeAll { $0.accountId == accountId }
+        for rid in removedRoomIds {
+            groupStatesByRoom.removeValue(forKey: rid)
+            groupEventsByRoom.removeValue(forKey: rid)
+            groupCursorsByRoom.removeValue(forKey: rid)
+        }
+        if let selRoom = selectedGroupRoomId, removedRoomIds.contains(selRoom) {
+            selectedGroupRoomId = nil
+        }
         accounts.removeAll { $0.id == accountId }
         await dashboardClient.clearAccount(accountId)
         await mediaStore.clearAccount(accountId)
@@ -406,6 +432,7 @@ public final class WorkspaceStore {
     // MARK: - Bot Selection, Customization & CREATE-1 Guard
 
     public func selectBot(_ botId: String) {
+        selectedGroupRoomId = nil
         selectedBotId = botId
         if let idx = bots.firstIndex(where: { $0.id == botId }) {
             bots[idx].unreadCount = 0
@@ -413,6 +440,346 @@ public final class WorkspaceStore {
             Task { await refreshSessions(for: bot) }
         }
         scheduleSave()
+    }
+
+    // MARK: - Multi-Bot Group Chats (Phase 3)
+
+    public func selectGroupRoom(_ roomKey: String) {
+        selectedGroupRoomId = roomKey
+        Task { await refreshGroupRoom(roomKey: roomKey) }
+    }
+
+    public func refreshGroupChats(accountId: String) async {
+        guard let groupClient,
+              let acc = accounts.first(where: { $0.id == accountId && $0.authMode == .dashboard && $0.signedIn }) else { return }
+        let version = currentLoginVersion(for: accountId)
+        let boundProfiles = Set(bots.filter { $0.accountId == accountId }.map(\.profileName))
+        let defaultProfile = bots.first(where: { $0.accountId == accountId })?.profileName ?? "default"
+        do {
+            let fetched = try await groupClient.listGroupChats(
+                accountId: accountId,
+                baseURL: acc.baseURL,
+                defaultProfile: defaultProfile,
+                boundProfiles: boundProfiles.isEmpty ? [defaultProfile] : boundProfiles,
+                proxy: acc.proxy
+            )
+            guard isLoginCurrent(accountId: accountId, version: version) else { return }
+            groupRooms.removeAll { $0.accountId == accountId }
+            groupRooms.append(contentsOf: fetched)
+            groupRooms.sort { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+        } catch {
+            // Older gateways without group chats degrade silently
+        }
+    }
+
+    public func refreshGroupRoom(roomKey: String) async {
+        guard let groupClient,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId && $0.authMode == .dashboard }) else { return }
+        let version = currentLoginVersion(for: acc.id)
+        do {
+            async let stateTask = groupClient.getGroupChatState(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: room.profile,
+                roomId: room.roomId,
+                proxy: acc.proxy
+            )
+            let sinceSeq = groupCursorsByRoom[roomKey] ?? 0
+            async let logTask = groupClient.getGroupChatLog(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: room.profile,
+                roomId: room.roomId,
+                sinceSeq: sinceSeq,
+                limit: 100,
+                proxy: acc.proxy
+            )
+            let (state, logPage) = try await (stateTask, logTask)
+            guard isLoginCurrent(accountId: acc.id, version: version) else { return }
+
+            groupStatesByRoom[roomKey] = state
+            if let idx = groupRooms.firstIndex(where: { $0.id == roomKey }) {
+                groupRooms[idx] = state.room
+            }
+            let merged = GroupChatLogMerger.merge(
+                existing: groupEventsByRoom[roomKey] ?? [],
+                incoming: logPage.events
+            )
+            groupEventsByRoom[roomKey] = merged.events
+            groupCursorsByRoom[roomKey] = max(logPage.cursor, merged.cursor)
+        } catch let err as HermesError {
+            guard isLoginCurrent(accountId: acc.id, version: version) else { return }
+            if err.isAuthExpired { markAuthExpired(accountId: acc.id, message: err.message) }
+            bannerError = err.message
+        } catch {
+            if isLoginCurrent(accountId: acc.id, version: version) {
+                bannerError = HermesValidation.redactSecrets(error.localizedDescription)
+            }
+        }
+    }
+
+    public func sendGroupMessage(roomKey: String, rawText: String, attachments: [AttachmentItem] = []) async {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (!trimmed.isEmpty || !attachments.isEmpty),
+              let groupClient,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId && $0.authMode == .dashboard }) else { return }
+        let version = currentLoginVersion(for: acc.id)
+        do {
+            var uploaded: [GroupChatAttachment] = []
+            for item in attachments {
+                guard let b64 = item.base64Data else { continue }
+                let kind = item.isImage ? "image" : (item.mimeType.lowercased() == "application/pdf" ? "pdf" : "file")
+                let up = try await groupClient.uploadGroupChatAttachment(
+                    accountId: acc.id,
+                    baseURL: acc.baseURL,
+                    profile: room.profile,
+                    roomId: room.roomId,
+                    name: item.name,
+                    mime: item.mimeType,
+                    kind: kind,
+                    dataBase64: b64,
+                    proxy: acc.proxy
+                )
+                uploaded.append(up)
+            }
+            let event = try await groupClient.sendGroupChatMessage(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: room.profile,
+                roomId: room.roomId,
+                eventId: UUID().uuidString.lowercased(),
+                text: trimmed,
+                attachments: uploaded,
+                proxy: acc.proxy
+            )
+            guard isLoginCurrent(accountId: acc.id, version: version) else { return }
+            if let event {
+                let merged = GroupChatLogMerger.merge(existing: groupEventsByRoom[roomKey] ?? [], incoming: [event])
+                groupEventsByRoom[roomKey] = merged.events
+                groupCursorsByRoom[roomKey] = max(groupCursorsByRoom[roomKey] ?? 0, merged.cursor)
+            }
+            await refreshGroupRoom(roomKey: roomKey)
+        } catch {
+            if isLoginCurrent(accountId: acc.id, version: version) {
+                bannerError = HermesValidation.redactSecrets(error.localizedDescription)
+            }
+        }
+    }
+
+    public func createGroupRoom(accountId: String, name: String, members: [GroupChatMemberInput]) async throws -> GroupChatRoom {
+        guard let groupClient,
+              let acc = accounts.first(where: { $0.id == accountId && $0.authMode == .dashboard }) else {
+            throw HermesError(message: "未找到可用的 Dashboard 网关")
+        }
+        let version = currentLoginVersion(for: accountId)
+        let profile = members.first?.profile ?? bots.first(where: { $0.accountId == accountId })?.profileName ?? "default"
+        let roomId = "room-\(UUID().uuidString.lowercased().prefix(12))"
+        let created = try await groupClient.createGroupChat(
+            accountId: accountId,
+            baseURL: acc.baseURL,
+            profile: profile,
+            roomId: roomId,
+            name: name,
+            members: members,
+            proxy: acc.proxy
+        )
+        guard isLoginCurrent(accountId: accountId, version: version) else {
+            throw HermesError(message: "登录已更改，请重试")
+        }
+        groupRooms.insert(created, at: 0)
+        selectedGroupRoomId = created.id
+        await refreshGroupRoom(roomKey: created.id)
+        return created
+    }
+
+    public func renameGroupRoom(roomKey: String, name: String) async throws {
+        guard let groupClient,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId }) else { return }
+        let version = currentLoginVersion(for: acc.id)
+        let updated = try await groupClient.renameGroupChat(
+            accountId: acc.id,
+            baseURL: acc.baseURL,
+            profile: room.profile,
+            roomId: room.roomId,
+            name: name,
+            proxy: acc.proxy
+        )
+        guard isLoginCurrent(accountId: acc.id, version: version) else { return }
+        if let idx = groupRooms.firstIndex(where: { $0.id == roomKey }) {
+            groupRooms[idx] = updated
+        }
+        groupStatesByRoom[roomKey]?.room = updated
+    }
+
+    public func updateGroupMembers(roomKey: String, members: [GroupChatMemberInput]) async throws {
+        guard let groupClient,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId }) else { return }
+        let version = currentLoginVersion(for: acc.id)
+        let expectedRevision = groupStatesByRoom[roomKey]?.room.revision ?? room.revision
+        let updated = try await groupClient.updateGroupChatMembers(
+            accountId: acc.id,
+            baseURL: acc.baseURL,
+            profile: room.profile,
+            roomId: room.roomId,
+            expectedRevision: expectedRevision,
+            members: members,
+            proxy: acc.proxy
+        )
+        guard isLoginCurrent(accountId: acc.id, version: version) else { return }
+        if let idx = groupRooms.firstIndex(where: { $0.id == roomKey }) {
+            groupRooms[idx] = updated
+        }
+        groupStatesByRoom[roomKey]?.room = updated
+    }
+
+    public func updateGroupContext(
+        roomKey: String,
+        purpose: String,
+        notes: String,
+        routing: GroupChatRouting?,
+        leadMemberId: String?
+    ) async throws {
+        guard let groupClient,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId }) else { return }
+        let version = currentLoginVersion(for: acc.id)
+        let ctx = try await groupClient.updateGroupChatContext(
+            accountId: acc.id,
+            baseURL: acc.baseURL,
+            profile: room.profile,
+            roomId: room.roomId,
+            purpose: purpose,
+            notes: notes,
+            routing: routing,
+            leadMemberId: leadMemberId,
+            proxy: acc.proxy
+        )
+        guard isLoginCurrent(accountId: acc.id, version: version) else { return }
+        groupStatesByRoom[roomKey]?.context = ctx
+    }
+
+    public func stopGroupRoom(roomKey: String) async {
+        guard let groupClient,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId }) else { return }
+        do {
+            _ = try await groupClient.stopGroupChat(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: room.profile,
+                roomId: room.roomId,
+                proxy: acc.proxy
+            )
+            await refreshGroupRoom(roomKey: roomKey)
+        } catch {
+            bannerError = HermesValidation.redactSecrets(error.localizedDescription)
+        }
+    }
+
+    public func continueGroupRoom(roomKey: String, discussionEventId: String) async {
+        guard let groupClient,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId }) else { return }
+        do {
+            _ = try await groupClient.continueGroupChat(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: room.profile,
+                roomId: room.roomId,
+                discussionEventId: discussionEventId,
+                proxy: acc.proxy
+            )
+            await refreshGroupRoom(roomKey: roomKey)
+        } catch {
+            bannerError = HermesValidation.redactSecrets(error.localizedDescription)
+        }
+    }
+
+    public func retryGroupTask(roomKey: String, action: GroupChatPendingAction) async {
+        guard let groupClient,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId }) else { return }
+        do {
+            try await groupClient.retryGroupChatTask(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: room.profile,
+                roomId: room.roomId,
+                taskId: action.taskId,
+                memberId: action.memberId,
+                executionGeneration: action.executionGeneration,
+                proxy: acc.proxy
+            )
+            await refreshGroupRoom(roomKey: roomKey)
+        } catch {
+            bannerError = HermesValidation.redactSecrets(error.localizedDescription)
+        }
+    }
+
+    public func approveGroupAction(roomKey: String, action: GroupChatPendingAction, choice: String) async {
+        guard let groupClient,
+              let requestId = action.requestId,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId }) else { return }
+        do {
+            try await groupClient.approveGroupChatAction(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: room.profile,
+                roomId: room.roomId,
+                memberId: action.memberId,
+                taskId: action.taskId,
+                executionGeneration: action.executionGeneration,
+                requestId: requestId,
+                choice: choice,
+                proxy: acc.proxy
+            )
+            await refreshGroupRoom(roomKey: roomKey)
+        } catch {
+            bannerError = HermesValidation.redactSecrets(error.localizedDescription)
+        }
+    }
+
+    public func disbandGroupRoom(roomKey: String) async throws {
+        guard let groupClient,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId }) else { return }
+        let version = currentLoginVersion(for: acc.id)
+        try await groupClient.disbandGroupChat(
+            accountId: acc.id,
+            baseURL: acc.baseURL,
+            profile: room.profile,
+            roomId: room.roomId,
+            proxy: acc.proxy
+        )
+        guard isLoginCurrent(accountId: acc.id, version: version) else { return }
+        groupRooms.removeAll { $0.id == roomKey }
+        groupStatesByRoom.removeValue(forKey: roomKey)
+        groupEventsByRoom.removeValue(forKey: roomKey)
+        groupCursorsByRoom.removeValue(forKey: roomKey)
+        if selectedGroupRoomId == roomKey {
+            selectedGroupRoomId = nil
+        }
+    }
+
+    public func downloadGroupAttachment(roomKey: String, eventId: String, attachment: GroupChatAttachment, to destinationURL: URL) async throws {
+        guard let groupClient,
+              let room = groupRooms.first(where: { $0.id == roomKey }),
+              let acc = accounts.first(where: { $0.id == room.accountId }) else { return }
+        let result = try await groupClient.downloadGroupChatAttachment(
+            accountId: acc.id,
+            baseURL: acc.baseURL,
+            profile: room.profile,
+            roomId: room.roomId,
+            eventId: eventId,
+            attachmentId: attachment.attachmentId,
+            proxy: acc.proxy
+        )
+        try AuthenticatedMediaStore.writeAtomically(data: result.data, to: destinationURL)
     }
 
     public func updateBotAvatar(botId: String, avatar: BotAvatarConfig) {
