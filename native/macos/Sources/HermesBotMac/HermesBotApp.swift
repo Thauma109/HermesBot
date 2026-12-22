@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var onSystemWake: (() -> Void)?
+    var onDidBecomeActive: (() -> Void)?
     var onWillTerminate: (() -> Void)?
     private var lastWakeAt: Date = .distantPast
     private var isQuitting = false
@@ -38,6 +39,10 @@ final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         DispatchQueue.main.async { [weak self] in
             self?.attachCloseDelegateToMainWindow()
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        onDidBecomeActive?()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -217,6 +222,9 @@ struct HermesBotMacApp: App {
                     appDelegate.onSystemWake = { [store] in
                         Task { await store.handleSystemWake() }
                     }
+                    appDelegate.onDidBecomeActive = { [store] in
+                        Task { await store.handleAppDidBecomeActive() }
+                    }
                     appDelegate.onWillTerminate = { [store] in
                         store.flushSaveNow()
                     }
@@ -246,6 +254,11 @@ struct HermesBotMacApp: App {
                 .keyboardShortcut("g", modifiers: [.command, .shift])
 
                 Divider()
+
+                Button(store.l10n.t("同步当前对话", "Sync Current Chat")) {
+                    Task { await store.syncActiveConversation() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
 
                 Button(store.l10n.t("导出当前对话…", "Export Current Chat…")) {
                     NotificationCenter.default.post(name: .hermesExportCurrentChat, object: nil)

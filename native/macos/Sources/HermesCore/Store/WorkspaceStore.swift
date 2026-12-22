@@ -35,7 +35,10 @@ public final class WorkspaceStore {
     public var sessionDetailsByBot: [String: SessionDetails] = [:]
     public var queuedSendsByBot: [String: [QueuedSendItem]] = [:]
     public var loadingEarlierScopes: Set<String> = []
+    public var syncingSessionScopes: Set<String> = []
+    public var syncingBotIds: Set<String> = []
     public var rewindingScopes: Set<String> = []
+    public var draftsByScope: [String: String] = [:]
     public var bannerError: String?
     public var isSyncingGateways: Bool = false
     public let voiceController = VoiceInputController()
@@ -54,6 +57,7 @@ public final class WorkspaceStore {
     private var replyWatchdog = ReplyWatchdog()
     private var watchdogTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
+    private var lastForegroundSyncAt: Date = .distantPast
 
     private struct ActiveTurnContext {
         let accountId: String
@@ -188,6 +192,31 @@ public final class WorkspaceStore {
                 try? await self?.syncDashboardProfiles(accountId: acc.id, expectedVersion: ver)
             }
         }
+        // Also immediately refresh the selected API-key bot if applicable
+        if let selected = selectedBot, let acc = account(for: selected), acc.authMode == .apiKey, acc.signedIn {
+            Task { [weak self] in
+                await self?.refreshSessions(for: selected)
+            }
+        }
+    }
+
+    public func draftText(for bot: BotProfile) -> String {
+        draftsByScope[conversationScope(botId: bot.id, sessionId: bot.activeSessionId)] ?? ""
+    }
+
+    public func setDraftText(_ text: String, for bot: BotProfile) {
+        let scope = conversationScope(botId: bot.id, sessionId: bot.activeSessionId)
+        if text.isEmpty {
+            draftsByScope.removeValue(forKey: scope)
+        } else {
+            draftsByScope[scope] = text
+        }
+    }
+
+    public func isSyncingCurrentSession(for bot: BotProfile) -> Bool {
+        if syncingBotIds.contains(bot.id) { return true }
+        let scope = conversationScope(botId: bot.id, sessionId: bot.activeSessionId)
+        return syncingSessionScopes.contains(scope)
     }
 
     public func scheduleSave() {
@@ -413,8 +442,19 @@ public final class WorkspaceStore {
         if selectedBotId == nil || !bots.contains(where: { $0.id == selectedBotId }) {
             selectedBotId = bots.first?.id
         }
+        let accountBots = bots.filter { $0.accountId == accountId }
+        let priorityBot = accountBots.first(where: { $0.id == selectedBotId }) ?? accountBots.first
+        let otherBots = accountBots.filter { $0.id != priorityBot?.id }
         Task { [weak self] in
-            await self?.refreshGroupChats(accountId: accountId)
+            guard let self else { return }
+            if let priorityBot {
+                await self.refreshSessions(for: priorityBot, refreshActiveMessages: true)
+            }
+            for other in otherBots {
+                guard self.isLoginCurrent(accountId: accountId, version: version) else { break }
+                await self.refreshSessions(for: other, refreshActiveMessages: false)
+            }
+            await self.refreshGroupChats(accountId: accountId)
         }
         scheduleSave()
     }
@@ -466,8 +506,43 @@ public final class WorkspaceStore {
     }
 
     public func handleSystemWake() async {
-        for acc in accounts where acc.authMode == .dashboard && acc.signedIn {
+        for acc in accounts where acc.authMode == .dashboard && acc.signedIn && !acc.authExpired {
             try? await syncDashboardProfiles(accountId: acc.id)
+        }
+    }
+
+    /// Triggered when the macOS app regains foreground focus so conversations updated
+    /// on Electron / Web UI / Telegram sync automatically without manual clicking.
+    public func handleAppDidBecomeActive() async {
+        let now = Date()
+        guard now.timeIntervalSince(lastForegroundSyncAt) >= 8.0 else { return }
+        lastForegroundSyncAt = now
+        await syncActiveConversation()
+    }
+
+    /// Manually or automatically syncs the currently selected bot's sessions + active transcript,
+    /// or the currently selected group room.
+    public func syncActiveConversation() async {
+        if let roomId = selectedGroupRoomId {
+            await refreshGroupRoom(roomKey: roomId)
+            return
+        }
+        guard let bot = selectedBot else { return }
+        await refreshSessions(for: bot, refreshActiveMessages: true)
+    }
+
+    public func openMainChat(for botId: String) async {
+        guard let bot = bots.first(where: { $0.id == botId }) else { return }
+        let sessions = sessionsByBot[botId] ?? []
+        if let canonical = sessions.first(where: \.isCanonicalBotChat) {
+            await selectSession(botId: botId, sessionId: canonical.id)
+            return
+        }
+        await refreshSessions(for: bot, refreshActiveMessages: false)
+        if let canonical = (sessionsByBot[botId] ?? []).first(where: \.isCanonicalBotChat) {
+            await selectSession(botId: botId, sessionId: canonical.id)
+        } else {
+            _ = createNewSession(for: botId, title: "Bot Chat")
         }
     }
 
@@ -888,9 +963,12 @@ public final class WorkspaceStore {
 
     // MARK: - Sessions: List, Select, Paginate, Rename, Rewind, Delete (HISTORY-1 guarded)
 
-    public func refreshSessions(for bot: BotProfile) async {
+    public func refreshSessions(for bot: BotProfile, refreshActiveMessages: Bool = true) async {
         guard let acc = account(for: bot), acc.signedIn else { return }
         let version = currentLoginVersion(for: acc.id)
+        syncingBotIds.insert(bot.id)
+        defer { syncingBotIds.remove(bot.id) }
+
         do {
             let list: [SessionSummary]
             switch acc.authMode {
@@ -905,9 +983,49 @@ public final class WorkspaceStore {
             // Preserve active draft session if present
             let existingDrafts = (sessionsByBot[bot.id] ?? []).filter(\.isDraft)
             let draftIds = Set(existingDrafts.map(\.id))
-            sessionsByBot[bot.id] = existingDrafts + filtered.filter { !draftIds.contains($0.id) }
-            if bot.activeSessionId == nil, let first = sessionsByBot[bot.id]?.first {
-                await selectSession(botId: bot.id, sessionId: first.id)
+            let mergedSessions = existingDrafts + filtered.filter { !draftIds.contains($0.id) }
+            sessionsByBot[bot.id] = mergedSessions
+
+            // Read latest bot record after await so we don't inspect a stale struct snapshot
+            guard let bIdx = bots.firstIndex(where: { $0.id == bot.id }) else { return }
+            let currentActiveId = bots[bIdx].activeSessionId
+
+            // Hydrate bot sidebar preview & activity timestamp from synced sessions
+            let previewSource = mergedSessions.first(where: { $0.id == currentActiveId && !($0.preview?.isEmpty ?? true) })
+                ?? mergedSessions.first(where: { !$0.isDraft && !$0.archived && !($0.preview?.isEmpty ?? true) })
+                ?? mergedSessions.first(where: { !$0.isDraft && !$0.archived })
+            if let source = previewSource {
+                if let preview = source.preview, !preview.isEmpty {
+                    bots[bIdx].lastPreview = preview
+                }
+                if bots[bIdx].lastActivityAt == nil || source.updatedAt > (bots[bIdx].lastActivityAt ?? .distantPast) {
+                    bots[bIdx].lastActivityAt = source.updatedAt
+                }
+            }
+
+            let activeIsDraft = currentActiveId?.hasPrefix("draft-") == true
+            let activeExistsInList = currentActiveId != nil && mergedSessions.contains(where: { $0.id == currentActiveId })
+            let shouldResolveNewActive = currentActiveId == nil || (!activeIsDraft && !activeExistsInList && !streamingBotIds.contains(bot.id))
+
+            if shouldResolveNewActive {
+                let preferred = filtered.first(where: \.isCanonicalBotChat)
+                    ?? filtered.first(where: { !$0.archived })
+                    ?? mergedSessions.first
+                if let target = preferred {
+                    bots[bIdx].activeSessionId = target.id
+                    scheduleSave()
+                    if refreshActiveMessages && !target.isDraft {
+                        await refreshSessionMessages(botId: bot.id, sessionId: target.id, botOverride: bots[bIdx])
+                    }
+                    return
+                }
+            } else if refreshActiveMessages,
+                      let activeId = currentActiveId,
+                      !activeIsDraft,
+                      !streamingBotIds.contains(bot.id) {
+                scheduleSave()
+                await refreshSessionMessages(botId: bot.id, sessionId: activeId, botOverride: bots[bIdx])
+                return
             }
             scheduleSave()
         } catch let err as HermesError {
@@ -941,6 +1059,9 @@ public final class WorkspaceStore {
 
         let version = currentLoginVersion(for: acc.id)
         let token = historyGuard.beginRead(accountId: acc.id, loginVersion: version, sessionId: sessionId)
+        let scope = conversationScope(botId: botId, sessionId: sessionId)
+        syncingSessionScopes.insert(scope)
+        defer { syncingSessionScopes.remove(scope) }
 
         do {
             let page = try await dashboardClient.getSessionMessagesPage(
@@ -1045,14 +1166,65 @@ public final class WorkspaceStore {
 
         let scope = conversationScope(botId: botId, sessionId: token.sessionId)
         let existing = messagesByScope[scope] ?? []
-        messagesByScope[scope] = SessionHistoryGuard.mergeMessages(
+        let merged = SessionHistoryGuard.mergeMessages(
             remote: page.messages,
             existing: existing,
             mode: mode
         )
+        messagesByScope[scope] = merged
         paginationByScope[scope] = page.pagination
+
+        // Update sidebar preview & last activity from latest visible message on authoritative refresh
+        if mode == .replaceLatest,
+           let bIdx = bots.firstIndex(where: { $0.id == botId }),
+           bots[bIdx].activeSessionId == token.sessionId,
+           let latestMsg = merged.last(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            if let clean = HermesTranscriptSanitizer.sanitizePreview(latestMsg.text, maxLength: 140) {
+                bots[bIdx].lastPreview = clean
+            }
+            if bots[bIdx].lastActivityAt == nil || latestMsg.createdAt > (bots[bIdx].lastActivityAt ?? .distantPast) {
+                bots[bIdx].lastActivityAt = latestMsg.createdAt
+            }
+        }
         scheduleSave()
         return true
+    }
+
+    public func togglePinSession(botId: String, sessionId: String) async throws {
+        guard let bot = bots.first(where: { $0.id == botId }),
+              let acc = account(for: bot),
+              let sIdx = sessionsByBot[botId]?.firstIndex(where: { $0.id == sessionId }) else { return }
+        let nextPinned = !(sessionsByBot[botId]?[sIdx].pinned ?? false)
+        if sessionId.hasPrefix("draft-") || acc.authMode != .dashboard {
+            sessionsByBot[botId]?[sIdx].pinned = nextPinned
+            if let current = sessionsByBot[botId] {
+                sessionsByBot[botId] = VisibleSessionRowMapper.sortRows(current)
+            }
+            scheduleSave()
+            return
+        }
+        let version = currentLoginVersion(for: acc.id)
+        try await dashboardClient.updateSession(
+            accountId: acc.id,
+            baseURL: acc.baseURL,
+            profile: bot.profileName,
+            sessionId: sessionId,
+            title: nil,
+            pinned: nextPinned,
+            archived: nil,
+            proxy: acc.proxy
+        )
+        guard isLoginCurrent(accountId: acc.id, version: version),
+              !historyGuard.isDeleted(accountId: acc.id, sessionId: sessionId) else { return }
+        if let idx = sessionsByBot[botId]?.firstIndex(where: { $0.id == sessionId }) {
+            sessionsByBot[botId]?[idx].pinned = nextPinned
+            if let current = sessionsByBot[botId] {
+                let drafts = current.filter(\.isDraft)
+                let nonDrafts = VisibleSessionRowMapper.sortRows(current.filter { !$0.isDraft })
+                sessionsByBot[botId] = drafts + nonDrafts
+            }
+        }
+        scheduleSave()
     }
 
     public func renameSession(botId: String, sessionId: String, newTitle: String) async throws {
@@ -1616,7 +1788,7 @@ public final class WorkspaceStore {
                                 self.bots[bIdx].unreadCount += 1
                             }
                         }
-                        self.finishTurn(botId: botId)
+                        self.finishTurn(botId: botId, reconcileAfter: true)
                     case .failed(let message):
                         self.mutateMessage(scope: currentScope, messageId: assistantMsgId) { msg in
                             msg.delivery = .failed
@@ -1663,7 +1835,7 @@ public final class WorkspaceStore {
                     self.mutateMessage(scope: finalScope, messageId: assistantMsgId) { msg in
                         if msg.delivery == .streaming { msg.delivery = .sent }
                     }
-                    self.finishTurn(botId: botId)
+                    self.finishTurn(botId: botId, reconcileAfter: true)
                 }
             } catch is CancellationError {
                 guard self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
@@ -1850,7 +2022,10 @@ public final class WorkspaceStore {
         messagesByScope[scope] = list
     }
 
-    private func finishTurn(botId: String, drainQueue: Bool = true) {
+    private func finishTurn(botId: String, drainQueue: Bool = true, reconcileAfter: Bool = false) {
+        let finishedSessionId = activeStreamContextByBot[botId]?.sessionId
+        let finishedAccountId = activeStreamContextByBot[botId]?.accountId
+        let finishedLoginVersion = activeStreamContextByBot[botId]?.loginVersion
         streamingBotIds.remove(botId)
         replyWatchdog.forget(botId: botId)
         activityTextByBot.removeValue(forKey: botId)
@@ -1861,6 +2036,28 @@ public final class WorkspaceStore {
 
         if drainQueue {
             drainNextQueuedSend(for: botId)
+        }
+
+        // Reconcile server-assigned storedRowIds, generated session title, and latest transcript
+        // shortly after a turn completes when idle so Rewind & cross-device sync stay accurate.
+        if reconcileAfter,
+           !streamingBotIds.contains(botId),
+           let sid = finishedSessionId, !sid.hasPrefix("draft-"),
+           let accId = finishedAccountId, let ver = finishedLoginVersion {
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard let self,
+                      self.isLoginCurrent(accountId: accId, version: ver),
+                      !self.streamingBotIds.contains(botId),
+                      let bot = self.bots.first(where: { $0.id == botId }),
+                      let acc = self.account(for: bot),
+                      acc.authMode == .dashboard else { return }
+                await self.refreshSessions(for: bot, refreshActiveMessages: false)
+                if !self.streamingBotIds.contains(botId),
+                   self.bots.first(where: { $0.id == botId })?.activeSessionId == sid {
+                    await self.refreshSessionMessages(botId: botId, sessionId: sid)
+                }
+            }
         }
     }
 

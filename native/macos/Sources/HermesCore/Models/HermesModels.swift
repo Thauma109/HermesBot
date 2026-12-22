@@ -251,11 +251,19 @@ public struct SessionSummary: Identifiable, Codable, Equatable, Sendable {
     public var model: String?
     public var updatedAt: Date
     public var messageCount: Int?
+    public var toolCallCount: Int?
+    public var preview: String?
     public var pinned: Bool
     public var archived: Bool
     public var isDraft: Bool
     public var rootId: String?
     public var source: String?
+
+    public var isCanonicalBotChat: Bool {
+        guard !archived, !isDraft, title == "Bot Chat" else { return false }
+        let src = (source ?? "").lowercased()
+        return src != "tool" && src != "kanban" && src != "cron"
+    }
 
     public init(
         id: String,
@@ -263,6 +271,8 @@ public struct SessionSummary: Identifiable, Codable, Equatable, Sendable {
         model: String? = nil,
         updatedAt: Date = Date(),
         messageCount: Int? = nil,
+        toolCallCount: Int? = nil,
+        preview: String? = nil,
         pinned: Bool = false,
         archived: Bool = false,
         isDraft: Bool = false,
@@ -274,6 +284,8 @@ public struct SessionSummary: Identifiable, Codable, Equatable, Sendable {
         self.model = model
         self.updatedAt = updatedAt
         self.messageCount = messageCount
+        self.toolCallCount = toolCallCount
+        self.preview = preview
         self.pinned = pinned
         self.archived = archived
         self.isDraft = isDraft
@@ -282,7 +294,7 @@ public struct SessionSummary: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, model, updatedAt, messageCount, pinned, archived, isDraft, rootId, source
+        case id, title, model, updatedAt, messageCount, toolCallCount, preview, pinned, archived, isDraft, rootId, source
     }
 
     public init(from decoder: Decoder) throws {
@@ -292,6 +304,8 @@ public struct SessionSummary: Identifiable, Codable, Equatable, Sendable {
         self.model = try c.decodeIfPresent(String.self, forKey: .model)
         self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
         self.messageCount = try c.decodeIfPresent(Int.self, forKey: .messageCount)
+        self.toolCallCount = try c.decodeIfPresent(Int.self, forKey: .toolCallCount)
+        self.preview = try c.decodeIfPresent(String.self, forKey: .preview)
         self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         self.archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         self.isDraft = try c.decodeIfPresent(Bool.self, forKey: .isDraft) ?? false
