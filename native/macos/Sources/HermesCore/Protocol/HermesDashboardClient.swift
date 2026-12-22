@@ -68,15 +68,44 @@ internal enum JSONHelper {
     }
 
     static func date(_ value: Any?) -> Date? {
-        if let d = double(value), d > 0 {
+        if let d = double(value), d.isFinite, d > 0 {
             return d > 10_000_000_000 ? Date(timeIntervalSince1970: d / 1000.0) : Date(timeIntervalSince1970: d)
         }
-        if let s = value as? String, !s.isEmpty {
+        if let raw = value as? String {
+            let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty else { return nil }
+            if let num = Double(s), num.isFinite, num > 0 {
+                return num > 10_000_000_000 ? Date(timeIntervalSince1970: num / 1000.0) : Date(timeIntervalSince1970: num)
+            }
             let iso = ISO8601DateFormatter()
             iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             if let parsed = iso.date(from: s) { return parsed }
             let isoBasic = ISO8601DateFormatter()
+            isoBasic.formatOptions = [.withInternetDateTime]
             if let parsed = isoBasic.date(from: s) { return parsed }
+            // Handle SQLite UTC ("YYYY-MM-DD HH:MM:SS[.ffffff]") and timezone-less Python ISO ("YYYY-MM-DDTHH:MM:SS[.ffffff]")
+            let normalized = s.contains(" ") && !s.contains("T") ? s.replacingOccurrences(of: " ", with: "T") : s
+            let hasZone = normalized.hasSuffix("Z") || normalized.hasSuffix("z") ||
+                normalized.range(of: #"[+-]\d{2}:?\d{2}$"#, options: .regularExpression) != nil
+            if !hasZone {
+                let withZ = normalized + "Z"
+                if let parsed = iso.date(from: withZ) { return parsed }
+                if let parsed = isoBasic.date(from: withZ) { return parsed }
+            }
+            let fallbackFormats = [
+                "yyyy-MM-dd'T'HH:mm:ss.SSSSSSZZZZZ",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSZZZZZ",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSSSS",
+                "yyyy-MM-dd'T'HH:mm:ss.SSS",
+                "yyyy-MM-dd'T'HH:mm:ss"
+            ]
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.timeZone = TimeZone(secondsFromGMT: 0)
+            for fmt in fallbackFormats {
+                df.dateFormat = fmt
+                if let parsed = df.date(from: normalized) { return parsed }
+            }
         }
         return nil
     }
@@ -677,6 +706,7 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
             if JSONHelper.str(first["scope"]) == "stored" {
                 var liveParams = baseParams
                 liveParams["scope"] = "live"
+                var extraRows: [SessionSummary] = []
                 if let live = try? await callSocketWithAuthRetry(
                     accountId: accountId,
                     baseURL: baseURL,
@@ -684,19 +714,37 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
                     method: "session.list",
                     params: liveParams
                 ) {
-                    let liveRows = VisibleSessionRowMapper.mapRows(
+                    extraRows.append(contentsOf: VisibleSessionRowMapper.mapRows(
                         JSONHelper.array(live["sessions"] ?? live["items"] ?? live["data"]).map(JSONHelper.dict)
-                    )
-                    if !liveRows.isEmpty {
-                        var seen: Set<String> = []
-                        var merged: [SessionSummary] = []
-                        for row in liveRows + rows {
-                            guard seen.insert(row.id).inserted else { continue }
-                            merged.append(row)
-                            if merged.count >= safeLimit { break }
+                    ))
+                }
+                // Also ensure canonical "Bot Chat" is discovered even when older than the first stored page
+                let combinedSoFar = extraRows + rows
+                if !combinedSoFar.contains(where: \.isCanonicalBotChat) {
+                    if let byTitle = try? await callSocketWithAuthRetry(
+                        accountId: accountId,
+                        baseURL: baseURL,
+                        proxy: proxy,
+                        method: "session.list",
+                        params: ["profile": profile, "title": "Bot Chat"]
+                    ) {
+                        let titledRows = VisibleSessionRowMapper.mapRows(
+                            JSONHelper.array(byTitle["sessions"] ?? byTitle["items"] ?? byTitle["data"]).map(JSONHelper.dict)
+                        )
+                        if let canonical = titledRows.first(where: \.isCanonicalBotChat) {
+                            extraRows.append(canonical)
                         }
-                        rows = merged
                     }
+                }
+                if !extraRows.isEmpty {
+                    var seen: Set<String> = []
+                    var merged: [SessionSummary] = []
+                    for row in extraRows + rows {
+                        guard seen.insert(row.id).inserted else { continue }
+                        merged.append(row)
+                        if merged.count >= safeLimit { break }
+                    }
+                    rows = VisibleSessionRowMapper.sortRows(merged)
                 }
             }
             return rows
@@ -1178,15 +1226,18 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
             runtimeSessionId = resolvedRuntime.isEmpty ? existing : resolvedRuntime
             storedSessionId = resolvedStored.isEmpty ? existing : resolvedStored
         } else {
+            var createParams: [String: Any] = ["profile": profile]
+            // Initial session (no active session yet) creates the canonical "Bot Chat";
+            // explicit new-chat drafts let the gateway auto-generate a topic title.
+            if sessionId == nil {
+                createParams["title"] = "Bot Chat"
+            }
             let created = try await callSocketWithAuthRetry(
                 accountId: accountId,
                 baseURL: baseURL,
                 proxy: proxy,
                 method: "session.create",
-                params: [
-                    "profile": profile,
-                    "title": "Bot Chat"
-                ]
+                params: createParams
             )
             sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
             let sid = JSONHelper.str(created["session_id"])

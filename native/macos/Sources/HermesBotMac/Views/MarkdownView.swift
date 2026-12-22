@@ -29,20 +29,20 @@ public struct HermesMarkdownView: View {
 
     public var body: some View {
         let blocks = HermesMarkdownParser.parse(text)
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let content):
                     inlineMarkdown(content)
                         .font(headingFont(level))
                         .fontWeight(.semibold)
-                        .padding(.top, level <= 2 ? 4 : 2)
+                        .padding(.top, level <= 2 ? 6 : 3)
                         .textSelection(.enabled)
 
                 case .paragraph(_, let content):
                     inlineMarkdown(content)
                         .font(.system(size: 13.5))
-                        .lineSpacing(3)
+                        .lineSpacing(4)
                         .textSelection(.enabled)
 
                 case .codeBlock(_, let language, let code, let isClosed):
@@ -262,11 +262,11 @@ private struct CodeBlockCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(isUserBubble ? Color.black.opacity(0.22) : Color(nsColor: .textBackgroundColor).opacity(0.8))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .background(isUserBubble ? Color.black.opacity(0.22) : Color(nsColor: .textBackgroundColor).opacity(0.92))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.primary.opacity(0.09), lineWidth: 1)
         )
     }
 }
@@ -282,7 +282,8 @@ public struct StreamingRevealMarkdownView: View {
     public let onSendPrompt: ((String) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var displayedLength: Int = 0
+    @State private var displayedLength: Int
+    @State private var hasStreamed: Bool
     @State private var lastTick: Date = Date()
 
     public init(
@@ -299,10 +300,13 @@ public struct StreamingRevealMarkdownView: View {
         self.iuiEnabled = iuiEnabled
         self.iuiHtmlEnabled = iuiHtmlEnabled
         self.onSendPrompt = onSendPrompt
+        let instant = !streaming || !smoothEnabled || fullText.count > StreamingRevealEngine.mountInstantThreshold
+        _displayedLength = State(initialValue: instant ? fullText.count : min(fullText.count, 2))
+        _hasStreamed = State(initialValue: streaming)
     }
 
     private var shouldPace: Bool {
-        smoothEnabled && !reduceMotion && (streaming || displayedLength < fullText.count)
+        hasStreamed && smoothEnabled && !reduceMotion && (streaming || displayedLength < fullText.count)
     }
 
     private var visibleText: String {
@@ -349,13 +353,16 @@ public struct StreamingRevealMarkdownView: View {
         .onAppear {
             if !streaming || !smoothEnabled || reduceMotion || fullText.count > StreamingRevealEngine.mountInstantThreshold {
                 displayedLength = fullText.count
-            } else {
-                displayedLength = min(fullText.count, 2)
             }
             lastTick = Date()
         }
+        .onChange(of: streaming) { _, isNowStreaming in
+            if isNowStreaming {
+                hasStreamed = true
+            }
+        }
         .onChange(of: fullText.count) { _, newCount in
-            if newCount < displayedLength || !smoothEnabled || reduceMotion {
+            if !hasStreamed || newCount < displayedLength || !smoothEnabled || reduceMotion {
                 displayedLength = newCount
             }
         }

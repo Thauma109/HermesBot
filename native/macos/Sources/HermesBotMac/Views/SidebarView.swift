@@ -14,7 +14,8 @@ public struct SidebarView: View {
         return store.bots.filter {
             $0.title.lowercased().contains(q) ||
             $0.groupName.lowercased().contains(q) ||
-            ($0.model?.lowercased().contains(q) ?? false)
+            ($0.model?.lowercased().contains(q) ?? false) ||
+            ($0.lastPreview?.lowercased().contains(q) ?? false)
         }
     }
 
@@ -30,15 +31,19 @@ public struct SidebarView: View {
         return order.map { ($0, map[$0] ?? []) }
     }
 
+    private var hasDashboardAccount: Bool {
+        store.accounts.contains(where: { $0.authMode == .dashboard && $0.signedIn })
+    }
+
     public var body: some View {
         let l = store.l10n
         VStack(spacing: 0) {
-            // Search field
+            // Refined search field
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
-                TextField(l.t("搜索 Bot…", "Search bots…"), text: $searchQuery)
+                TextField(l.t("搜索 Bot 或消息预览…", "Search bots…"), text: $searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                 if !searchQuery.isEmpty {
@@ -54,8 +59,12 @@ public struct SidebarView: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.06))
+            .background(Color.primary.opacity(0.055))
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+            )
             .padding(.horizontal, 10)
             .padding(.top, 8)
             .padding(.bottom, 6)
@@ -96,14 +105,14 @@ public struct SidebarView: View {
                         }
                     }
                 )) {
-                    if !store.groupRooms.isEmpty || store.accounts.contains(where: { $0.authMode == .dashboard && $0.signedIn }) {
+                    if !store.groupRooms.isEmpty || hasDashboardAccount {
                         Section {
                             ForEach(store.groupRooms) { room in
-                                HStack(spacing: 8) {
+                                HStack(spacing: 9) {
                                     Image(systemName: "person.3.fill")
-                                        .font(.system(size: 13))
+                                        .font(.system(size: 12.5))
                                         .foregroundStyle(Color.accentColor)
-                                        .frame(width: 28, height: 28)
+                                        .frame(width: 30, height: 30)
                                         .background(Color.accentColor.opacity(0.12))
                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                     VStack(alignment: .leading, spacing: 2) {
@@ -135,11 +144,16 @@ public struct SidebarView: View {
                     ForEach(groupedBots, id: \.group) { section in
                         Section(section.group) {
                             ForEach(section.items) { bot in
+                                let acc = store.account(for: bot)
+                                let isDisconnected = acc?.signedIn == false || acc?.authExpired == true
                                 BotSidebarRow(
                                     bot: bot,
                                     faceState: store.faceState(for: bot),
                                     isStreaming: store.streamingBotIds.contains(bot.id),
-                                    hasPendingApproval: !(store.approvalsByBot[bot.id]?.isEmpty ?? true)
+                                    isSyncing: store.syncingBotIds.contains(bot.id),
+                                    isDisconnected: isDisconnected,
+                                    hasPendingApproval: !(store.approvalsByBot[bot.id]?.isEmpty ?? true),
+                                    l10n: l
                                 )
                                 .tag("bot::\(bot.id)")
                                 .contextMenu {
@@ -147,12 +161,21 @@ public struct SidebarView: View {
                                         store.selectBot(bot.id)
                                         store.createNewSession(for: bot.id)
                                     }
+                                    Button(l.t("返回主对话 (Bot Chat)", "Return to Main Chat")) {
+                                        store.selectBot(bot.id)
+                                        Task { await store.openMainChat(for: bot.id) }
+                                    }
                                     Button(l.t("更换造型与配色…", "Customize Avatar…")) {
                                         avatarEditorBot = bot
                                     }
-                                    Divider()
-                                    Button(l.t("同步网关 Bot 列表", "Sync Gateway Bots")) {
-                                        Task { try? await store.syncDashboardProfiles(accountId: bot.accountId) }
+                                    if acc?.authMode == .dashboard {
+                                        Divider()
+                                        Button(l.t("网关配置…", "Gateway Configuration…")) {
+                                            NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: bot.id)
+                                        }
+                                        Button(l.t("同步此网关会话", "Sync Gateway Sessions")) {
+                                            Task { try? await store.syncDashboardProfiles(accountId: bot.accountId) }
+                                        }
                                     }
                                 }
                             }
@@ -165,7 +188,7 @@ public struct SidebarView: View {
             Divider()
 
             // Bottom action bar
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Button {
                     showConnectSheet = true
                 } label: {
@@ -173,13 +196,42 @@ public struct SidebarView: View {
                         .font(.system(size: 12, weight: .medium))
                 }
                 .buttonStyle(.borderless)
+                .help(l.t("接入新的 Hermes 网关 (⌘⇧G)", "Connect a Hermes Gateway (⌘⇧G)"))
 
                 Spacer()
 
-                if store.isSyncingGateways {
-                    ProgressView()
-                        .controlSize(.small)
+                if hasDashboardAccount {
+                    Button {
+                        NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: store.selectedBot?.id)
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(l.t("网关配置 (⌘⇧,)", "Gateway Configuration (⌘⇧,)"))
                 }
+
+                Button {
+                    Task {
+                        for acc in store.accounts where acc.authMode == .dashboard && acc.signedIn {
+                            try? await store.syncDashboardProfiles(accountId: acc.id)
+                        }
+                        await store.syncActiveConversation()
+                    }
+                } label: {
+                    if store.isSyncingGateways {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(store.isSyncingGateways)
+                .help(l.t("同步全部网关与当前会话 (⌘R)", "Sync all gateways & active chat (⌘R)"))
 
                 SettingsLink {
                     Image(systemName: "gearshape")
@@ -187,7 +239,7 @@ public struct SidebarView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.borderless)
-                .help(l.t("设置 (⌘,)", "Settings (⌘,)"))
+                .help(l.t("应用偏好设置 (⌘,)", "Preferences (⌘,)"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
@@ -199,28 +251,40 @@ private struct BotSidebarRow: View {
     let bot: BotProfile
     let faceState: BotFaceState
     let isStreaming: Bool
+    let isSyncing: Bool
+    let isDisconnected: Bool
     let hasPendingApproval: Bool
+    let l10n: L10n
 
     var body: some View {
         HStack(spacing: 10) {
-            HermesFaceView(
-                avatar: bot.avatar,
-                state: faceState,
-                size: 32,
-                animated: true,
-                followCursor: true
-            )
+            ZStack(alignment: .bottomTrailing) {
+                HermesFaceView(
+                    avatar: bot.avatar,
+                    state: faceState,
+                    size: 34,
+                    animated: true,
+                    followCursor: true
+                )
+                .opacity(isDisconnected ? 0.55 : 1.0)
 
-            VStack(alignment: .leading, spacing: 2) {
+                Circle()
+                    .fill(statusDotColor)
+                    .frame(width: 8, height: 8)
+                    .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
+                    .offset(x: 1, y: 1)
+            }
+
+            VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 4) {
                     Text(bot.title)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     if hasPendingApproval {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 10))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.orange)
                     } else if isStreaming {
                         ProgressView()
                             .controlSize(.mini)
@@ -232,14 +296,92 @@ private struct BotSidebarRow: View {
                             .padding(.vertical, 1)
                             .background(Color.accentColor)
                             .clipShape(Capsule())
+                    } else if let activityAt = bot.lastActivityAt {
+                        Text(RelativeTimeFormatter.short(activityAt, l10n: l10n))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
                     }
                 }
-                Text(bot.lastPreview ?? bot.model ?? bot.profileName)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if isDisconnected {
+                        Text(l10n.t("登录已失效", "Auth expired"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.orange)
+                            .lineLimit(1)
+                    } else {
+                        Text(previewText)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if isSyncing && !isStreaming {
+                        Spacer(minLength: 2)
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.65)
+                    }
+                }
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 3.5)
+    }
+
+    private var statusDotColor: Color {
+        if hasPendingApproval { return .orange }
+        if isDisconnected { return .gray }
+        if isStreaming { return .accentColor }
+        return .green
+    }
+
+    private var previewText: String {
+        if let p = bot.lastPreview?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+            return p
+        }
+        if let m = bot.model, !m.isEmpty {
+            return m
+        }
+        return bot.profileName
+    }
+}
+
+enum RelativeTimeFormatter {
+    static func short(_ date: Date, l10n: L10n) -> String {
+        let now = Date()
+        let delta = now.timeIntervalSince(date)
+        if delta < 60 && delta >= -30 {
+            return l10n.t("刚刚", "Now")
+        }
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        if cal.isDateInYesterday(date) {
+            return l10n.t("昨天", "Yesterday")
+        }
+        if cal.component(.year, from: date) == cal.component(.year, from: now) {
+            let df = DateFormatter()
+            df.dateFormat = l10n.isChinese ? "M/d" : "MMM d"
+            return df.string(from: date)
+        }
+        let df = DateFormatter()
+        df.dateFormat = "yy/M/d"
+        return df.string(from: date)
+    }
+
+    static func dayDivider(_ date: Date, l10n: L10n) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            return l10n.t("今天", "Today")
+        }
+        if cal.isDateInYesterday(date) {
+            return l10n.t("昨天", "Yesterday")
+        }
+        let df = DateFormatter()
+        if cal.component(.year, from: date) == cal.component(.year, from: Date()) {
+            df.dateFormat = l10n.isChinese ? "M月d日 EEEE" : "EEE, MMM d"
+        } else {
+            df.dateFormat = l10n.isChinese ? "yyyy年M月d日" : "MMM d, yyyy"
+        }
+        return df.string(from: date)
     }
 }

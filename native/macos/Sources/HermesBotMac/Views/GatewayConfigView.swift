@@ -150,12 +150,34 @@ public struct GatewayConfigSheet: View {
 
             if let bot = activeBot, let acc = store.account(for: bot), let client = store.modelsClient {
                 HSplitView {
-                    List(GatewayConfigTab.allCases, selection: $selectedTab) { tab in
-                        Label(tab.title(l: l), systemImage: tab.systemImage)
-                            .tag(tab)
+                    List(selection: $selectedTab) {
+                        Section(l.t("模型与供应商", "Models & Providers")) {
+                            ForEach([GatewayConfigTab.models, .auxiliary, .fallback, .aliases, .credentials, .endpoints, .oauth, .quota]) { tab in
+                                Label(tab.title(l: l), systemImage: tab.systemImage)
+                                    .tag(tab)
+                            }
+                        }
+                        Section(l.t("能力与工具", "Capabilities & Tools")) {
+                            ForEach([GatewayConfigTab.skills, .toolsets, .runtime, .mcp]) { tab in
+                                Label(tab.title(l: l), systemImage: tab.systemImage)
+                                    .tag(tab)
+                            }
+                        }
+                        Section(l.t("记忆与安全", "Memory & Security")) {
+                            ForEach([GatewayConfigTab.memory, .approvals, .workspace]) { tab in
+                                Label(tab.title(l: l), systemImage: tab.systemImage)
+                                    .tag(tab)
+                            }
+                        }
+                        Section(l.t("自动化与运维", "Automation & Ops")) {
+                            ForEach([GatewayConfigTab.cron, .channels, .webhooksMoA, .operations]) { tab in
+                                Label(tab.title(l: l), systemImage: tab.systemImage)
+                                    .tag(tab)
+                            }
+                        }
                     }
                     .listStyle(.sidebar)
-                    .frame(minWidth: 185, idealWidth: 205, maxWidth: 230)
+                    .frame(minWidth: 195, idealWidth: 215, maxWidth: 245)
 
                     Group {
                         switch selectedTab {
@@ -245,7 +267,7 @@ public struct GatewayConfigSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 920, height: 640)
+        .frame(minWidth: 880, idealWidth: 980, minHeight: 580, idealHeight: 680)
     }
 }
 

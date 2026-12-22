@@ -35,7 +35,7 @@ public struct InspectorView: View {
                 progressTab(l: l)
             }
         }
-        .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
+        .inspectorColumnWidth(min: 245, ideal: 285, max: 360)
         .alert(
             l.t("重命名会话", "Rename Session"),
             isPresented: Binding(
@@ -66,20 +66,39 @@ public struct InspectorView: View {
     @ViewBuilder
     private func sessionsTab(l: L10n) -> some View {
         let sessions = store.currentSessions(for: bot)
+        let isSyncing = store.syncingBotIds.contains(bot.id)
+        let activeSession = sessions.first(where: { $0.id == bot.activeSessionId })
+
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 6) {
                 Text(l.t("历史会话 (\(sessions.count))", "Sessions (\(sessions.count))"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
+                if isSyncing {
+                    ProgressView().controlSize(.mini).scaleEffect(0.75)
+                }
                 Spacer()
+                if activeSession?.isCanonicalBotChat != true,
+                   sessions.contains(where: \.isCanonicalBotChat) {
+                    Button {
+                        Task { await store.openMainChat(for: bot.id) }
+                    } label: {
+                        Image(systemName: "house")
+                            .font(.system(size: 11.5))
+                    }
+                    .buttonStyle(.borderless)
+                    .help(l.t("返回主对话 (Bot Chat)", "Return to main Bot Chat"))
+                }
+
                 Button {
-                    Task { await store.refreshSessions(for: bot) }
+                    Task { await store.refreshSessions(for: bot, refreshActiveMessages: true) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 11.5))
                 }
                 .buttonStyle(.borderless)
-                .help(l.t("刷新会话", "Refresh sessions"))
+                .disabled(isSyncing)
+                .help(l.t("刷新会话与当前历史", "Refresh sessions & active chat"))
 
                 Button {
                     store.createNewSession(for: bot.id)
@@ -89,58 +108,65 @@ public struct InspectorView: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(store.sessionCreationBlockedReason(for: bot.id) != nil)
-                .help(store.sessionCreationBlockedReason(for: bot.id) ?? l.t("新建对话", "New session"))
+                .help(store.sessionCreationBlockedReason(for: bot.id) ?? l.t("新建对话 (⌘N)", "New session (⌘N)"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
 
+            Divider()
+
             if sessions.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.system(size: 24))
-                        .foregroundStyle(.tertiary)
-                    Text(l.t("暂无历史会话", "No sessions yet"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                    if isSyncing {
+                        ProgressView().controlSize(.small)
+                        Text(l.t("正在同步会话列表…", "Syncing sessions…"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: 24))
+                            .foregroundStyle(.tertiary)
+                        Text(l.t("暂无历史会话", "No sessions yet"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
                 }
                 .frame(maxWidth: .infinity)
             } else {
-                List {
-                    ForEach(sessions) { session in
-                        let isActive = bot.activeSessionId == session.id
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(isActive ? Color.accentColor : Color.clear)
-                                .frame(width: 6, height: 6)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(session.title)
-                                    .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
-                                    .lineLimit(1)
-                                Text(session.updatedAt.formatted(date: .abbreviated, time: .shortened))
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            Task { await store.selectSession(botId: bot.id, sessionId: session.id) }
-                        }
-                        .contextMenu {
-                            Button(l.t("重命名会话…", "Rename Session…")) {
-                                renameDraft = session.title
-                                renamingSession = session
-                            }
-                            Divider()
-                            Button(l.t("删除会话", "Delete Session"), role: .destructive) {
-                                Task { await store.deleteSession(botId: bot.id, sessionId: session.id) }
-                            }
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(sessions) { session in
+                            let isActive = bot.activeSessionId == session.id
+                            SessionRowCard(session: session, isActive: isActive, l10n: l)
+                                .onTapGesture {
+                                    Task { await store.selectSession(botId: bot.id, sessionId: session.id) }
+                                }
+                                .contextMenu {
+                                    Button(session.pinned ? l.t("取消置顶", "Unpin Session") : l.t("置顶会话", "Pin Session")) {
+                                        Task {
+                                            do {
+                                                try await store.togglePinSession(botId: bot.id, sessionId: session.id)
+                                            } catch {
+                                                store.bannerError = error.localizedDescription
+                                            }
+                                        }
+                                    }
+                                    Button(l.t("重命名会话…", "Rename Session…")) {
+                                        renameDraft = session.title
+                                        renamingSession = session
+                                    }
+                                    Divider()
+                                    Button(l.t("删除会话", "Delete Session"), role: .destructive) {
+                                        Task { await store.deleteSession(botId: bot.id, sessionId: session.id) }
+                                    }
+                                }
                         }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 8)
                 }
-                .listStyle(.inset)
             }
         }
     }
@@ -168,6 +194,7 @@ public struct InspectorView: View {
                         Text(bot.model ?? account?.model ?? "hermes-agent")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     Spacer()
                     Button(l.t("造型", "Style")) {
@@ -213,11 +240,11 @@ public struct InspectorView: View {
                                     case .running:
                                         ProgressView().controlSize(.mini)
                                     case .completed:
-                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.green)
                                     case .errored:
-                                        Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                                        Image(systemName: "xmark.circle.fill").foregroundStyle(Color.red)
                                     case .unknown:
-                                        Image(systemName: "wrench").foregroundStyle(.secondary)
+                                        Image(systemName: "wrench").foregroundStyle(Color.secondary)
                                     }
                                 }
                                 .padding(.top, 2)
@@ -244,35 +271,101 @@ public struct InspectorView: View {
                 // Native Gateway Config sheet + optional Dashboard web link
                 if let account, account.authMode == .dashboard {
                     Divider()
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text(l.t("高级网关配置", "Advanced Gateway Settings"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.secondary)
-                        Text(l.t("在原生界面直接管理模型、别名、供应商凭据、自定义端点、OAuth 与配额。", "Manage models, aliases, provider credentials, custom endpoints, OAuth, and quotas natively."))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                        HStack(spacing: 8) {
-                            Button {
-                                NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: bot.id)
-                            } label: {
-                                Label(l.t("打开网关配置", "Gateway Config"), systemImage: "slider.horizontal.3")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                        Button {
+                            NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: bot.id)
+                        } label: {
+                            Label(l.t("打开原生网关配置", "Open Gateway Configuration"), systemImage: "slider.horizontal.3")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
 
-                            if let webURL = HermesValidation.safeExternalHTTPURL(account.baseURL) {
-                                Button {
-                                    NSWorkspace.shared.open(webURL)
-                                } label: {
-                                    Label(l.t("网页版", "Web"), systemImage: "arrow.up.right.square")
-                                }
-                                .controlSize(.small)
+                        if let url = HermesValidation.safeExternalHTTPURL(account.baseURL) {
+                            Button {
+                                NSWorkspace.shared.open(url)
+                            } label: {
+                                Label(l.t("在浏览器中打开 Dashboard", "Open Dashboard in Browser"), systemImage: "safari")
+                                    .frame(maxWidth: .infinity)
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
                     }
                 }
             }
             .padding(12)
         }
+    }
+}
+
+private struct SessionRowCard: View {
+    let session: SessionSummary
+    let isActive: Bool
+    let l10n: L10n
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                if session.pinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Color.accentColor)
+                } else if session.isCanonicalBotChat {
+                    Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                } else if session.isDraft {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color.accentColor)
+                }
+                Text(displayTitle)
+                    .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.9))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(RelativeTimeFormatter.short(session.updatedAt, l10n: l10n))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            }
+
+            if let preview = session.preview, !preview.isEmpty {
+                Text(preview)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else if let count = session.messageCount, count > 0 {
+                Text(l10n.t("\(count) 条消息", "\(count) messages"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(isActive ? Color.accentColor.opacity(0.13) : (isHovered ? Color.primary.opacity(0.05) : Color.clear))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(isActive ? Color.accentColor.opacity(0.32) : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+
+    private var displayTitle: String {
+        if session.isCanonicalBotChat {
+            return l10n.t("主对话 · Bot Chat", "Main Chat · Bot Chat")
+        }
+        return session.title
     }
 }
