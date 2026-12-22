@@ -750,6 +750,7 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
         timelineFrameRef.current = null
       }
       setTimelineAnchor({ visibleRowId: undefined, visibleMessageId: undefined, atBottom: true })
+      manualScrollLock.current = false
       stickToBottom.current = true
       setAway(false)
       clearUnseen()

@@ -125,6 +125,122 @@ export function fastForwardIntelligentUiFence(
   return candidate
 }
 
+export function resolveNextStreamLength(
+  text: string,
+  current: number,
+  candidate: number,
+  fastForwardIui: boolean
+): number {
+  const aligned = alignStreamBoundary(text, current, candidate)
+  return fastForwardIui ? fastForwardIntelligentUiFence(text, current, aligned) : aligned
+}
+
+export interface SmoothStreamDriverInput {
+  text: string
+  streaming: boolean
+  fastForwardIui: boolean
+  reduced: boolean
+}
+
+export interface SmoothStreamDriver {
+  update: (input: SmoothStreamDriverInput) => number
+  stop: () => void
+  getDisplayedLength: () => number
+  isScheduled: () => boolean
+}
+
+/**
+ * Persistent frame-loop controller for smooth streaming text reveal.
+ * Keeps a single RAF handle and continuous frame timestamps across rapid SSE bursts
+ * instead of cancelling/restarting RAF on every incoming chunk.
+ */
+export function createSmoothStreamDriver(options: {
+  initialText: string
+  initialLength: number
+  scheduleFrame: (cb: (ts: number) => void) => number
+  cancelFrame: (id: number) => void
+  onLengthChange: (nextLength: number) => void
+}): SmoothStreamDriver {
+  let displayedLength = Math.min(Math.max(0, options.initialLength), options.initialText.length)
+  let targetText = options.initialText
+  let prevText = options.initialText
+  let streaming = false
+  let fastForwardIui = false
+  let rafId: number | null = null
+  let lastTs = 0
+
+  const stop = () => {
+    if (rafId !== null) {
+      options.cancelFrame(rafId)
+      rafId = null
+    }
+    lastTs = 0
+  }
+
+  const tick = (ts: number) => {
+    rafId = null
+    if (displayedLength >= targetText.length) {
+      lastTs = 0
+      return
+    }
+
+    const dt = lastTs ? ts - lastTs : FRAME_MS
+    lastTs = ts
+    const candidate = stepSmoothStreamLength(displayedLength, targetText.length, dt, !streaming)
+    const next = resolveNextStreamLength(targetText, displayedLength, candidate, fastForwardIui)
+
+    if (next !== displayedLength) {
+      displayedLength = next
+      options.onLengthChange(next)
+    }
+
+    if (displayedLength < targetText.length) {
+      rafId = options.scheduleFrame(tick)
+    } else {
+      lastTs = 0
+    }
+  }
+
+  const update = (input: SmoothStreamDriverInput): number => {
+    const isReset =
+      input.reduced ||
+      input.text.length < displayedLength ||
+      !input.text.startsWith(prevText.slice(0, displayedLength))
+
+    targetText = input.text
+    prevText = input.text
+    streaming = input.streaming
+    fastForwardIui = input.fastForwardIui
+
+    if (isReset) {
+      stop()
+      if (displayedLength !== input.text.length) {
+        displayedLength = input.text.length
+        options.onLengthChange(displayedLength)
+      }
+      return displayedLength
+    }
+
+    if (displayedLength < targetText.length) {
+      if (rafId === null) {
+        lastTs = 0
+        rafId = options.scheduleFrame(tick)
+      }
+    } else if (!streaming) {
+      stop()
+    }
+
+    return displayedLength
+  }
+
+  return {
+    update,
+    stop,
+    getDisplayedLength: () => displayedLength,
+    isScheduled: () => rafId !== null
+  }
+}
+
 export interface RevealViewportStep {
   height: number
   featherPx: number
