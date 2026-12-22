@@ -221,3 +221,4 @@ HermesBot/
      - 想 **一步到位追求极简纯 Swift 架构** → 选**路线 A（纯 Swift `HermesCore` + SwiftUI）**，先从 M1 的 25 个核心 RPC 切入。
    - **分发渠道**：继续 **GitHub Releases + Developer ID 公证 DMG**（不启 App Sandbox，保留 `~/.hermes/.env` 自动探测）还是计划上 **Mac App Store**（启 App Sandbox，改为 `NSOpenPanel` 授权导入 `.env`）。
 3. **验证基准**：先在当前 Electron 版记录一份基准数据（冷启动到首屏可交互时间、10 个 Bot 加载后常驻内存 RSS、安装包体积），作为 SwiftUI 版本每个里程碑的量化对照目标。
+4. **在 Mac 上连续执行全量转化与自测**：直接遵循 [native/macos/MIGRATION_RUNBOOK.md](../native/macos/MIGRATION_RUNBOOK.md) 的 Phase 0 → Phase 7 闭环手册（内置给本地 Mac Agent 的一键启动提示词，每完成一个阶段即执行 `swift test` + `swift build` + `git commit`）。

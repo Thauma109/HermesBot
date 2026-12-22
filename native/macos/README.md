@@ -40,4 +40,4 @@ open native/macos/Package.swift
   - `NavigationSplitView` + `.inspector` 原生三栏布局、隐藏标题栏、点击关闭按钮隐藏不断连、休眠/解锁唤醒自动重连；
   - **42 种原创 Bot 造型**、11 套配色、独立黑白眼色、7 种状态动画与鼠标凝视跟随（SwiftUI `Canvas` + 减弱动态效果适配）；
   - 丝滑流式向下羽化渐现（移植自 `streamingReveal.ts`）、自研 Markdown 渲染与代码块一键复制、内联审批（Approval）与提问（Clarify）卡片、右栏工具进度与会话管理、图片/文件附件发送、`⌘K` 命令面板、中英文双语切换。
-- **高级网关配置**：MVP 阶段在「设置 → 网关」提供一键在浏览器打开对应 Hermes Dashboard 管理页，后续可按 [docs/swiftui-migration-analysis.md](../../docs/swiftui-migration-analysis.md) 分批补齐原生配置表单。
+- **高级网关配置**：MVP 阶段在「设置 → 网关」提供一键在浏览器打开对应 Hermes Dashboard 管理页，后续全量分阶段转化与连续测试清单见 [MIGRATION_RUNBOOK.md](./MIGRATION_RUNBOOK.md)（架构总览见 [docs/swiftui-migration-analysis.md](../../docs/swiftui-migration-analysis.md)）。
