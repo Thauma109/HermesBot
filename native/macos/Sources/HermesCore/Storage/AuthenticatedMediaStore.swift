@@ -8,6 +8,14 @@ public actor AuthenticatedMediaStore {
     private var lruKeys: [String] = []
     private let diskDirectory: URL?
 
+    public static func defaultDiskCacheDirectory() -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches")
+        return caches
+            .appendingPathComponent("com.thauma109.hermesbot.native", isDirectory: true)
+            .appendingPathComponent("media", isDirectory: true)
+    }
+
     public init(maxMemoryEntries: Int = 64, diskDirectory: URL? = nil) {
         self.maxMemoryEntries = max(8, maxMemoryEntries)
         self.diskDirectory = diskDirectory
