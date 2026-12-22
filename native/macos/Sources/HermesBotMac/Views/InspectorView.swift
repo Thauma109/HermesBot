@@ -241,23 +241,34 @@ public struct InspectorView: View {
                     }
                 }
 
-                // Quick bridge to Hermes Dashboard web admin for full 49-panel gateway ops
-                if let account, account.authMode == .dashboard,
-                   let webURL = HermesValidation.safeExternalHTTPURL(account.baseURL) {
+                // Native Gateway Config sheet + optional Dashboard web link
+                if let account, account.authMode == .dashboard {
                     Divider()
                     VStack(alignment: .leading, spacing: 6) {
                         Text(l.t("高级网关配置", "Advanced Gateway Settings"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.secondary)
-                        Text(l.t("供应商、MCP、Skills Hub、定时任务与消息渠道可在浏览器中打开 Hermes Dashboard 管理。", "Manage providers, MCP, Skills Hub, cron jobs, and channels in Hermes Dashboard."))
+                        Text(l.t("在原生界面直接管理模型、别名、供应商凭据、自定义端点、OAuth 与配额。", "Manage models, aliases, provider credentials, custom endpoints, OAuth, and quotas natively."))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
-                        Button {
-                            NSWorkspace.shared.open(webURL)
-                        } label: {
-                            Label(l.t("在浏览器打开 Dashboard", "Open Dashboard in Browser"), systemImage: "arrow.up.right.square")
+                        HStack(spacing: 8) {
+                            Button {
+                                NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: bot.id)
+                            } label: {
+                                Label(l.t("打开网关配置", "Gateway Config"), systemImage: "slider.horizontal.3")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+
+                            if let webURL = HermesValidation.safeExternalHTTPURL(account.baseURL) {
+                                Button {
+                                    NSWorkspace.shared.open(webURL)
+                                } label: {
+                                    Label(l.t("网页版", "Web"), systemImage: "arrow.up.right.square")
+                                }
+                                .controlSize(.small)
+                            }
                         }
-                        .controlSize(.small)
                     }
                 }
             }

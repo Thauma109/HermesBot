@@ -515,6 +515,12 @@ public struct HermesSettingsView: View {
                                 }
                                 Spacer()
                                 if acc.authMode == .dashboard {
+                                    Button(l.t("配置", "Configure")) {
+                                        let botId = store.bots.first(where: { $0.accountId == acc.id })?.id
+                                        NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: botId)
+                                    }
+                                    .controlSize(.small)
+
                                     Button(l.t("同步", "Sync")) {
                                         Task { try? await store.syncDashboardProfiles(accountId: acc.id) }
                                     }
