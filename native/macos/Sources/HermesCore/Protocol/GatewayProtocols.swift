@@ -63,6 +63,76 @@ public protocol DashboardGatewayProtocol: Sendable {
         proxy: ProxyConfig,
         onEvent: @escaping @Sendable (GatewayStreamEvent) -> Void
     ) async throws
+
+    func fetchChatMedia(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        remotePath: String,
+        proxy: ProxyConfig
+    ) async throws -> Data
+
+    func getSessionSubagents(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        proxy: ProxyConfig
+    ) async throws -> [SubagentView]
+
+    func getBackgroundProcesses(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        proxy: ProxyConfig
+    ) async throws -> [BackgroundProcessView]
+
+    func stopBackgroundProcess(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        processId: String,
+        proxy: ProxyConfig
+    ) async throws
+}
+
+public extension DashboardGatewayProtocol {
+    func fetchChatMedia(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        remotePath: String,
+        proxy: ProxyConfig
+    ) async throws -> Data {
+        throw HermesError(message: "当前网关不支持媒体拉取", statusCode: 501)
+    }
+
+    func getSessionSubagents(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        proxy: ProxyConfig
+    ) async throws -> [SubagentView] { [] }
+
+    func getBackgroundProcesses(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        proxy: ProxyConfig
+    ) async throws -> [BackgroundProcessView] { [] }
+
+    func stopBackgroundProcess(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        processId: String,
+        proxy: ProxyConfig
+    ) async throws {}
 }
 
 public protocol APIGatewayProtocol: Sendable {

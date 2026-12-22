@@ -359,6 +359,90 @@ public struct ToolCallView: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public struct ReplyQuote: Codable, Equatable, Sendable {
+    public var messageId: String
+    public var role: MessageRole
+    public var snippet: String
+
+    public init(messageId: String, role: MessageRole, snippet: String) {
+        self.messageId = messageId
+        self.role = role
+        self.snippet = snippet
+    }
+}
+
+public struct SubagentView: Identifiable, Codable, Equatable, Sendable {
+    public var id: String
+    public var subagentId: String
+    public var delegationId: String?
+    public var goal: String
+    public var status: String
+    public var model: String?
+    public var toolCount: Int?
+    public var lastTool: String?
+    public var result: String?
+    public var context: String?
+
+    public init(
+        id: String,
+        subagentId: String,
+        delegationId: String? = nil,
+        goal: String,
+        status: String = "running",
+        model: String? = nil,
+        toolCount: Int? = nil,
+        lastTool: String? = nil,
+        result: String? = nil,
+        context: String? = nil
+    ) {
+        self.id = id
+        self.subagentId = subagentId
+        self.delegationId = delegationId
+        self.goal = goal
+        self.status = status
+        self.model = model
+        self.toolCount = toolCount
+        self.lastTool = lastTool
+        self.result = result
+        self.context = context
+    }
+
+    public var isTerminal: Bool {
+        let lower = status.lowercased()
+        return lower == "completed" || lower == "failed" || lower == "cancelled" || lower == "error"
+    }
+
+    public var isRunning: Bool {
+        let lower = status.lowercased()
+        return lower == "running" || lower == "working" || lower == "thinking" || lower == "dispatched"
+    }
+}
+
+public struct BackgroundProcessView: Identifiable, Codable, Equatable, Sendable {
+    public var id: String
+    public var command: String
+    public var status: String
+    public var pid: Int?
+    public var startedAt: Date?
+    public var logTail: String?
+
+    public init(
+        id: String,
+        command: String,
+        status: String = "running",
+        pid: Int? = nil,
+        startedAt: Date? = nil,
+        logTail: String? = nil
+    ) {
+        self.id = id
+        self.command = command
+        self.status = status
+        self.pid = pid
+        self.startedAt = startedAt
+        self.logTail = logTail
+    }
+}
+
 public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     public var id: String
     public var storedRowId: Int?
@@ -371,6 +455,7 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     public var tools: [ToolCallView]
     public var errorDetail: String?
     public var isSteer: Bool
+    public var replyQuote: ReplyQuote?
 
     public init(
         id: String = UUID().uuidString.lowercased(),
@@ -383,7 +468,8 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         attachments: [AttachmentItem] = [],
         tools: [ToolCallView] = [],
         errorDetail: String? = nil,
-        isSteer: Bool = false
+        isSteer: Bool = false,
+        replyQuote: ReplyQuote? = nil
     ) {
         self.id = id
         self.storedRowId = storedRowId ?? Self.parseStoredRowId(from: id)
@@ -396,10 +482,11 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         self.tools = tools
         self.errorDetail = errorDetail
         self.isSteer = isSteer
+        self.replyQuote = replyQuote
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, storedRowId, role, text, reasoning, createdAt, delivery, attachments, tools, errorDetail, isSteer
+        case id, storedRowId, role, text, reasoning, createdAt, delivery, attachments, tools, errorDetail, isSteer, replyQuote
     }
 
     public init(from decoder: Decoder) throws {
@@ -416,6 +503,7 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         self.tools = try c.decodeIfPresent([ToolCallView].self, forKey: .tools) ?? []
         self.errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail)
         self.isSteer = try c.decodeIfPresent(Bool.self, forKey: .isSteer) ?? false
+        self.replyQuote = try c.decodeIfPresent(ReplyQuote.self, forKey: .replyQuote)
     }
 
     public static func parseStoredRowId(from id: String) -> Int? {
@@ -685,6 +773,8 @@ public enum GatewayStreamEvent: Sendable {
     case textReplace(String)
     case reasoningDelta(String)
     case toolUpdate(ToolCallView)
+    case subagentUpdate(SubagentView)
+    case backgroundProcessCount(Int)
     case activity(code: String, text: String?)
     case approvalRequired(ApprovalRequest)
     case approvalSettled(id: String)

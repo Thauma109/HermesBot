@@ -23,6 +23,8 @@ public final class WorkspaceStore {
     public var streamingBotIds: Set<String> = []
     public var activityTextByBot: [String: String] = [:]
     public var liveToolsByBot: [String: [ToolCallView]] = [:]
+    public var subagentsByBot: [String: [SubagentView]] = [:]
+    public var backgroundProcessesByBot: [String: [BackgroundProcessView]] = [:]
     public var approvalsByBot: [String: [ApprovalRequest]] = [:]
     public var clarifiesByBot: [String: [ClarifyRequest]] = [:]
     public var sessionDetailsByBot: [String: SessionDetails] = [:]
@@ -56,17 +58,20 @@ public final class WorkspaceStore {
     private let apiClient: any APIGatewayProtocol
     private let keychain: KeychainStore
     private let persistence: WorkspacePersistence
+    private let mediaStore: AuthenticatedMediaStore
 
     public init(
         dashboardClient: any DashboardGatewayProtocol = HermesDashboardClient(),
         apiClient: any APIGatewayProtocol = HermesAPIClient(),
         keychain: KeychainStore = .shared,
-        persistence: WorkspacePersistence = WorkspacePersistence()
+        persistence: WorkspacePersistence = WorkspacePersistence(),
+        mediaStore: AuthenticatedMediaStore = AuthenticatedMediaStore()
     ) {
         self.dashboardClient = dashboardClient
         self.apiClient = apiClient
         self.keychain = keychain
         self.persistence = persistence
+        self.mediaStore = mediaStore
     }
 
     public var l10n: L10n { L10n(language: preferences.language) }
@@ -384,6 +389,7 @@ public final class WorkspaceStore {
         bots.removeAll { $0.accountId == accountId }
         accounts.removeAll { $0.id == accountId }
         await dashboardClient.clearAccount(accountId)
+        await mediaStore.clearAccount(accountId)
         keychain.deleteAllCredentials(for: accountId)
         if let current = selectedBotId, affectedBotIds.contains(current) {
             selectedBotId = bots.first?.id
@@ -793,12 +799,25 @@ public final class WorkspaceStore {
         botId: String,
         rawText: String,
         attachments: [AttachmentItem] = [],
+        replyQuote: ReplyQuote? = nil,
         busyModeOverride: BusySendMode? = nil
     ) {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty,
               let botIdx = bots.firstIndex(where: { $0.id == botId }),
               let acc = account(for: bots[botIdx]) else { return }
+
+        let outboundText: String
+        if let quote = replyQuote, !quote.snippet.isEmpty {
+            let quotedLines = quote.snippet
+                .components(separatedBy: "\n")
+                .prefix(4)
+                .map { "> \($0)" }
+                .joined(separator: "\n")
+            outboundText = "\(quotedLines)\n\n\(trimmed)"
+        } else {
+            outboundText = trimmed
+        }
 
         let bot = bots[botIdx]
         if streamingBotIds.contains(botId) {
@@ -810,7 +829,7 @@ public final class WorkspaceStore {
                    let sid = bot.activeSessionId, !sid.hasPrefix("draft-") {
                     let scope = conversationScope(botId: botId, sessionId: sid)
                     var msgs = messagesByScope[scope] ?? []
-                    msgs.append(ChatMessage(role: .user, text: trimmed, delivery: .sent, isSteer: true))
+                    msgs.append(ChatMessage(role: .user, text: trimmed, delivery: .sent, isSteer: true, replyQuote: replyQuote))
                     messagesByScope[scope] = msgs
                     Task {
                         try? await dashboardClient.steerMessage(
@@ -818,28 +837,35 @@ public final class WorkspaceStore {
                             baseURL: acc.baseURL,
                             profile: bot.profileName,
                             sessionId: sid,
-                            text: trimmed,
+                            text: outboundText,
                             proxy: acc.proxy
                         )
                     }
                     scheduleSave()
                     return
                 }
-                // Fall back to queue when Steer is unsupported (attachments / API key / draft)
-                enqueueSend(bot: bot, account: acc, text: trimmed, attachments: attachments)
+                enqueueSend(bot: bot, account: acc, text: outboundText, attachments: attachments)
                 return
 
             case .queue:
-                enqueueSend(bot: bot, account: acc, text: trimmed, attachments: attachments)
+                enqueueSend(bot: bot, account: acc, text: outboundText, attachments: attachments)
                 return
 
             case .stopAndSend:
-                stopAndSend(botId: botId, rawText: trimmed, attachments: attachments)
+                stopAndSend(botId: botId, rawText: outboundText, attachments: attachments)
                 return
             }
         }
 
-        dispatchTurn(botId: botId, text: trimmed, attachments: attachments, existingUserMessageId: nil, targetSessionOverride: nil)
+        dispatchTurn(
+            botId: botId,
+            text: outboundText,
+            displayText: trimmed,
+            attachments: attachments,
+            replyQuote: replyQuote,
+            existingUserMessageId: nil,
+            targetSessionOverride: nil
+        )
     }
 
     public func stopAndSend(botId: String, rawText: String, attachments: [AttachmentItem] = []) {
@@ -848,7 +874,15 @@ public final class WorkspaceStore {
         if streamingBotIds.contains(botId) {
             stopGeneration(botId: botId, drainQueue: false)
         }
-        dispatchTurn(botId: botId, text: trimmed, attachments: attachments, existingUserMessageId: nil, targetSessionOverride: nil)
+        dispatchTurn(
+            botId: botId,
+            text: trimmed,
+            displayText: trimmed,
+            attachments: attachments,
+            replyQuote: nil,
+            existingUserMessageId: nil,
+            targetSessionOverride: nil
+        )
     }
 
     private func enqueueSend(bot: BotProfile, account: AccountRecord, text: String, attachments: [AttachmentItem]) {
@@ -969,7 +1003,9 @@ public final class WorkspaceStore {
         dispatchTurn(
             botId: botId,
             text: retryUserMsg.text,
+            displayText: retryUserMsg.text,
             attachments: retryUserMsg.attachments,
+            replyQuote: retryUserMsg.replyQuote,
             existingUserMessageId: retryUserMsg.id,
             targetSessionOverride: bot.activeSessionId
         )
@@ -979,7 +1015,9 @@ public final class WorkspaceStore {
     private func dispatchTurn(
         botId: String,
         text: String,
+        displayText: String? = nil,
         attachments: [AttachmentItem],
+        replyQuote: ReplyQuote? = nil,
         existingUserMessageId: String?,
         targetSessionOverride: String?
     ) {
@@ -1001,17 +1039,25 @@ public final class WorkspaceStore {
             historySnapshot[uIdx].delivery = .sent
             historySnapshot[uIdx].errorDetail = nil
         } else {
-            historySnapshot.append(ChatMessage(id: userMsgId, role: .user, text: text, delivery: .sent, attachments: attachments))
+            historySnapshot.append(ChatMessage(
+                id: userMsgId,
+                role: .user,
+                text: displayText ?? text,
+                delivery: .sent,
+                attachments: attachments,
+                replyQuote: replyQuote
+            ))
         }
         historySnapshot.append(assistantPlaceholder)
         messagesByScope[initialScope] = historySnapshot
 
-        bots[botIdx].lastPreview = text.isEmpty ? "[\(attachments.count) 个附件]" : text
+        bots[botIdx].lastPreview = (displayText ?? text).isEmpty ? "[\(attachments.count) 个附件]" : (displayText ?? text)
         bots[botIdx].lastActivityAt = Date()
         streamingBotIds.insert(botId)
         replyWatchdog.touch(botId: botId)
         activityTextByBot[botId] = l10n.t("思考中…", "Thinking…")
         liveToolsByBot[botId] = []
+        subagentsByBot[botId] = []
         bannerError = nil
         activeStreamContextByBot[botId] = ActiveTurnContext(
             accountId: acc.id,
@@ -1102,6 +1148,23 @@ public final class WorkspaceStore {
                                 msg.tools.append(tool)
                             }
                         }
+                    case .subagentUpdate(let subagent):
+                        var list = self.subagentsByBot[botId] ?? []
+                        if let idx = list.firstIndex(where: { $0.subagentId == subagent.subagentId }) {
+                            var merged = list[idx]
+                            merged.status = subagent.status
+                            if subagent.goal != "子代理任务" { merged.goal = subagent.goal }
+                            if let model = subagent.model { merged.model = model }
+                            if let count = subagent.toolCount { merged.toolCount = count }
+                            if let tool = subagent.lastTool { merged.lastTool = tool }
+                            if let result = subagent.result { merged.result = result }
+                            list[idx] = merged
+                        } else {
+                            list.append(subagent)
+                        }
+                        self.subagentsByBot[botId] = list
+                    case .backgroundProcessCount:
+                        Task { await self.refreshBackgroundProcesses(botId: botId) }
                     case .activity(_, let statusText):
                         if let statusText, !statusText.isEmpty {
                             self.activityTextByBot[botId] = statusText
@@ -1420,11 +1483,104 @@ public final class WorkspaceStore {
             dispatchTurn(
                 botId: botId,
                 text: next.text,
+                displayText: next.text,
                 attachments: next.attachments,
+                replyQuote: nil,
                 existingUserMessageId: next.userMessageId,
                 targetSessionOverride: next.sessionId
             )
             return
+        }
+    }
+
+    // MARK: - Authenticated Media, Subagents & Background Processes (Phase 2)
+
+    public func loadAuthenticatedImage(botId: String, remotePath: String) async -> Data? {
+        guard let bot = bots.first(where: { $0.id == botId }),
+              let acc = account(for: bot),
+              acc.authMode == .dashboard else { return nil }
+        if let cached = await mediaStore.cachedData(accountId: acc.id, remotePath: remotePath) {
+            return cached
+        }
+        let version = currentLoginVersion(for: acc.id)
+        do {
+            let data = try await dashboardClient.fetchChatMedia(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: bot.profileName,
+                remotePath: remotePath,
+                proxy: acc.proxy
+            )
+            guard isLoginCurrent(accountId: acc.id, version: version) else { return nil }
+            await mediaStore.store(data: data, accountId: acc.id, remotePath: remotePath)
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    public func downloadAttachment(botId: String, attachment: AttachmentItem, to destinationURL: URL) async throws {
+        if let b64 = attachment.base64Data, let decoded = Data(base64Encoded: b64) {
+            try AuthenticatedMediaStore.writeAtomically(data: decoded, to: destinationURL)
+            return
+        }
+        if let local = attachment.localPath, FileManager.default.fileExists(atPath: local) {
+            let data = try Data(contentsOf: URL(fileURLWithPath: local))
+            try AuthenticatedMediaStore.writeAtomically(data: data, to: destinationURL)
+            return
+        }
+        guard let remotePath = attachment.remotePath, !remotePath.isEmpty,
+              let bot = bots.first(where: { $0.id == botId }),
+              let acc = account(for: bot),
+              acc.authMode == .dashboard else {
+            throw HermesError(message: "附件没有可下载的数据源")
+        }
+        let data = try await dashboardClient.fetchChatMedia(
+            accountId: acc.id,
+            baseURL: acc.baseURL,
+            profile: bot.profileName,
+            remotePath: remotePath,
+            proxy: acc.proxy
+        )
+        try AuthenticatedMediaStore.writeAtomically(data: data, to: destinationURL)
+    }
+
+    public func refreshBackgroundProcesses(botId: String) async {
+        guard let bot = bots.first(where: { $0.id == botId }),
+              let sessionId = bot.activeSessionId, !sessionId.hasPrefix("draft-"),
+              let acc = account(for: bot), acc.authMode == .dashboard else { return }
+        let version = currentLoginVersion(for: acc.id)
+        do {
+            let procs = try await dashboardClient.getBackgroundProcesses(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: bot.profileName,
+                sessionId: sessionId,
+                proxy: acc.proxy
+            )
+            guard isLoginCurrent(accountId: acc.id, version: version) else { return }
+            backgroundProcessesByBot[botId] = procs
+        } catch {
+            // Silently ignore unsupported gateways
+        }
+    }
+
+    public func stopBackgroundProcess(botId: String, processId: String) async {
+        guard let bot = bots.first(where: { $0.id == botId }),
+              let sessionId = bot.activeSessionId, !sessionId.hasPrefix("draft-"),
+              let acc = account(for: bot), acc.authMode == .dashboard else { return }
+        do {
+            try await dashboardClient.stopBackgroundProcess(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: bot.profileName,
+                sessionId: sessionId,
+                processId: processId,
+                proxy: acc.proxy
+            )
+            await refreshBackgroundProcesses(botId: botId)
+        } catch {
+            bannerError = error.localizedDescription
         }
     }
 

@@ -11,8 +11,17 @@ public struct ChatView: View {
 
     @State private var draftText: String = ""
     @State private var pendingAttachments: [AttachmentItem] = []
+    @State private var pendingQuote: ReplyQuote?
+    @State private var lightboxPayload: LightboxPayload?
+    @State private var showExportSheet = false
+    @State private var showBackgroundProcesses = false
+    @State private var showTimelineRail = true
+    @State private var focusedMessageId: String?
 
     private var messages: [ChatMessage] { store.currentMessages(for: bot) }
+    private var timelineAnchors: [TimelineAnchor] { TimelineRailHelper.buildAnchors(from: messages) }
+    private var subagents: [SubagentView] { store.subagentsByBot[bot.id] ?? [] }
+    private var backgroundProcesses: [BackgroundProcessView] { store.backgroundProcessesByBot[bot.id] ?? [] }
     private var pagination: SessionPaginationState? { store.currentPagination(for: bot) }
     private var queuedSends: [QueuedSendItem] { store.queuedSends(for: bot.id) }
     private var isStreaming: Bool { store.streamingBotIds.contains(bot.id) }
@@ -55,83 +64,120 @@ public struct ChatView: View {
                 Divider()
             }
 
+            if !subagents.isEmpty {
+                SubagentProgressBanner(subagents: subagents, l10n: l)
+                Divider()
+            }
+
             // Message feed or welcoming empty state
             if messages.isEmpty {
                 emptyState(l: l)
             } else {
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            if pagination?.hasMore == true {
-                                HStack {
-                                    Spacer()
-                                    Button {
-                                        Task { await store.loadEarlierMessages(botId: bot.id) }
-                                    } label: {
-                                        if isLoadingEarlier {
-                                            HStack(spacing: 6) {
-                                                ProgressView().controlSize(.mini)
-                                                Text(l.t("正在加载更早历史…", "Loading earlier messages…"))
+                    ZStack(alignment: .trailing) {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 14) {
+                                if pagination?.hasMore == true {
+                                    HStack {
+                                        Spacer()
+                                        Button {
+                                            Task { await store.loadEarlierMessages(botId: bot.id) }
+                                        } label: {
+                                            if isLoadingEarlier {
+                                                HStack(spacing: 6) {
+                                                    ProgressView().controlSize(.mini)
+                                                    Text(l.t("正在加载更早历史…", "Loading earlier messages…"))
+                                                }
+                                            } else {
+                                                Label(l.t("加载更早历史", "Load Earlier Messages"), systemImage: "clock.arrow.circlepath")
                                             }
-                                        } else {
-                                            Label(l.t("加载更早历史", "Load Earlier Messages"), systemImage: "clock.arrow.circlepath")
                                         }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(isLoadingEarlier)
+                                        Spacer()
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(isLoadingEarlier)
-                                    Spacer()
+                                    .padding(.bottom, 4)
                                 }
-                                .padding(.bottom, 4)
-                            }
 
-                            ForEach(messages) { message in
-                                let rewindRowId: Int? = {
-                                    guard canRewindMessages,
-                                          case .ready(let rowId, _) = HermesRewindHelper.targetRow(for: message) else {
-                                        return nil
+                                ForEach(messages) { message in
+                                    let rewindRowId: Int? = {
+                                        guard canRewindMessages,
+                                              case .ready(let rowId, _) = HermesRewindHelper.targetRow(for: message) else {
+                                            return nil
+                                        }
+                                        return rowId
+                                    }()
+                                    MessageRowView(
+                                        store: store,
+                                        message: message,
+                                        bot: bot,
+                                        bubbleStyle: store.preferences.bubbleStyle,
+                                        smoothStreaming: store.preferences.smoothStreaming,
+                                        activityText: message.delivery == .streaming ? store.activityTextByBot[bot.id] : nil,
+                                        isHighlighted: focusedMessageId == message.id,
+                                        l10n: l,
+                                        onOpenLightbox: { payload in lightboxPayload = payload },
+                                        onQuote: !message.text.isEmpty ? {
+                                            pendingQuote = ReplyQuote(
+                                                messageId: message.id,
+                                                role: message.role,
+                                                snippet: String(message.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
+                                            )
+                                        } : nil,
+                                        onRetry: (message.delivery == .failed || message.delivery == .noReply)
+                                            ? { _ = store.retryMessage(botId: bot.id, messageId: message.id) }
+                                            : nil,
+                                        onRewind: rewindRowId.map { rowId in
+                                            { Task { await store.rewindSession(botId: bot.id, targetMessageId: rowId) } }
+                                        }
+                                    )
+                                    .id(message.id)
+                                }
+
+                                // Inline approval cards
+                                ForEach(pendingApprovals) { approval in
+                                    ApprovalCardView(approval: approval, l10n: l) { decision in
+                                        Task { await store.respondToApproval(botId: bot.id, approval: approval, decision: decision) }
                                     }
-                                    return rowId
-                                }()
-                                MessageRowView(
-                                    message: message,
-                                    bot: bot,
-                                    bubbleStyle: store.preferences.bubbleStyle,
-                                    smoothStreaming: store.preferences.smoothStreaming,
-                                    activityText: message.delivery == .streaming ? store.activityTextByBot[bot.id] : nil,
-                                    l10n: l,
-                                    onRetry: (message.delivery == .failed || message.delivery == .noReply)
-                                        ? { _ = store.retryMessage(botId: bot.id, messageId: message.id) }
-                                        : nil,
-                                    onRewind: rewindRowId.map { rowId in
-                                        { Task { await store.rewindSession(botId: bot.id, targetMessageId: rowId) } }
+                                    .id("approval-\(approval.id)")
+                                }
+
+                                // Inline clarify cards
+                                ForEach(pendingClarifies) { clarify in
+                                    ClarifyCardView(clarify: clarify, l10n: l) { answer in
+                                        Task { await store.respondToClarify(botId: bot.id, clarify: clarify, answer: answer) }
                                     }
-                                )
-                                .id(message.id)
-                            }
-
-                            // Inline approval cards
-                            ForEach(pendingApprovals) { approval in
-                                ApprovalCardView(approval: approval, l10n: l) { decision in
-                                    Task { await store.respondToApproval(botId: bot.id, approval: approval, decision: decision) }
+                                    .id("clarify-\(clarify.id)")
                                 }
-                                .id("approval-\(approval.id)")
-                            }
 
-                            // Inline clarify cards
-                            ForEach(pendingClarifies) { clarify in
-                                ClarifyCardView(clarify: clarify, l10n: l) { answer in
-                                    Task { await store.respondToClarify(botId: bot.id, clarify: clarify, answer: answer) }
-                                }
-                                .id("clarify-\(clarify.id)")
+                                Color.clear
+                                    .frame(height: 6)
+                                    .id("chat-bottom-anchor")
                             }
-
-                            Color.clear
-                                .frame(height: 6)
-                                .id("chat-bottom-anchor")
+                            .padding(.leading, 20)
+                            .padding(.trailing, showTimelineRail && timelineAnchors.count >= 2 ? 34 : 20)
+                            .padding(.vertical, 16)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 16)
+
+                        if showTimelineRail && timelineAnchors.count >= 2 {
+                            TimelineRailView(
+                                anchors: timelineAnchors,
+                                activeMessageId: focusedMessageId ?? timelineAnchors.last?.messageId,
+                                chinese: store.preferences.language != .english
+                            ) { anchor in
+                                focusedMessageId = anchor.messageId
+                                withAnimation(.easeInOut(duration: 0.22)) {
+                                    proxy.scrollTo(anchor.messageId, anchor: .top)
+                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                                    if focusedMessageId == anchor.messageId {
+                                        focusedMessageId = nil
+                                    }
+                                }
+                            }
+                            .padding(.trailing, 4)
+                        }
                     }
                     .onChange(of: messages.count) { _, _ in
                         withAnimation(.easeOut(duration: 0.18)) {
@@ -195,12 +241,30 @@ public struct ChatView: View {
                 .help(store.sessionCreationBlockedReason(for: bot.id) ?? l.t("新建对话 (⌘N)", "New Chat (⌘N)"))
 
                 Button {
+                    showExportSheet = true
+                } label: {
+                    Label(l.t("导出对话", "Export Chat"), systemImage: "square.and.arrow.up")
+                }
+                .disabled(messages.isEmpty)
+                .help(l.t("导出为 Markdown / HTML", "Export as Markdown / HTML"))
+
+                Button {
                     inspectorPresented.toggle()
                 } label: {
                     Label(l.t("详情与进度", "Inspector"), systemImage: "sidebar.right")
                 }
                 .help(l.t("切换右栏详情 (⌘⇧I)", "Toggle Inspector (⌘⇧I)"))
             }
+        }
+        .sheet(item: $lightboxPayload) { payload in
+            ImageLightboxSheet(payload: payload, l10n: l)
+        }
+        .sheet(isPresented: $showExportSheet) {
+            let currentSessionTitle = store.currentSessions(for: bot).first(where: { $0.id == bot.activeSessionId })?.title ?? bot.title
+            ExportConversationSheet(title: currentSessionTitle, botTitle: bot.title, messages: messages, l10n: l)
+        }
+        .sheet(isPresented: $showBackgroundProcesses) {
+            BackgroundProcessSheet(store: store, botId: bot.id, l10n: l)
         }
     }
 
@@ -249,6 +313,52 @@ public struct ChatView: View {
     @ViewBuilder
     private func composerArea(l: L10n) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            let runningProcs = backgroundProcesses.filter { $0.status.lowercased() == "running" }
+            if !runningProcs.isEmpty {
+                Button {
+                    showBackgroundProcesses = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "terminal")
+                            .font(.system(size: 11))
+                        Text(l.t("后台脚本运行中 · \(runningProcs.count)", "Background scripts running · \(runningProcs.count)"))
+                            .font(.system(size: 11.5))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.06))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let quote = pendingQuote {
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Color.accentColor)
+                        .frame(width: 3, height: 22)
+                    Text(quote.snippet)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        pendingQuote = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
             if !queuedSends.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -439,9 +549,11 @@ public struct ChatView: View {
         guard canSend else { return }
         let text = draftText
         let atts = pendingAttachments
+        let quote = pendingQuote
         draftText = ""
         pendingAttachments = []
-        store.sendMessage(botId: bot.id, rawText: text, attachments: atts)
+        pendingQuote = nil
+        store.sendMessage(botId: bot.id, rawText: text, attachments: atts, replyQuote: quote)
     }
 
     private func pickAttachments() {
@@ -472,12 +584,16 @@ public struct ChatView: View {
 // MARK: - Message Bubble
 
 private struct MessageRowView: View {
+    @Bindable var store: WorkspaceStore
     let message: ChatMessage
     let bot: BotProfile
     let bubbleStyle: BubbleStylePreset
     let smoothStreaming: Bool
     let activityText: String?
+    var isHighlighted: Bool = false
     let l10n: L10n
+    var onOpenLightbox: ((LightboxPayload) -> Void)? = nil
+    var onQuote: (() -> Void)? = nil
     var onRetry: (() -> Void)? = nil
     var onRewind: (() -> Void)? = nil
 
@@ -529,15 +645,39 @@ private struct MessageRowView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
 
-                if !message.attachments.isEmpty {
+                if let quote = message.replyQuote {
                     HStack(spacing: 6) {
-                        ForEach(message.attachments) { att in
-                            Label(att.name, systemImage: att.isImage ? "photo" : "doc")
-                                .font(.system(size: 11))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.primary.opacity(0.08))
-                                .clipShape(Capsule())
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(Color.accentColor.opacity(0.7))
+                            .frame(width: 2.5)
+                        Text(quote.snippet)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+
+                if !message.attachments.isEmpty {
+                    let images = message.attachments.filter(\.isImage)
+                    let files = message.attachments.filter { !$0.isImage }
+                    if !images.isEmpty {
+                        HStack(spacing: 8) {
+                            ForEach(images) { att in
+                                AuthenticatedImageThumbnail(store: store, botId: bot.id, attachment: att) { payload in
+                                    onOpenLightbox?(payload)
+                                }
+                            }
+                        }
+                    }
+                    if !files.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(files) { att in
+                                AttachmentDownloadCard(store: store, botId: bot.id, attachment: att, l10n: l10n)
+                            }
                         }
                     }
                 }
@@ -659,11 +799,19 @@ private struct MessageRowView: View {
                 Spacer(minLength: 48)
             }
         }
+        .padding(.vertical, isHighlighted ? 4 : 0)
+        .background(isHighlighted ? Color.accentColor.opacity(0.1) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
         .contextMenu {
             if !message.text.isEmpty {
                 Button(l10n.t("复制全文", "Copy")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(message.text, forType: .string)
+                }
+            }
+            if let onQuote {
+                Button(l10n.t("引用回复", "Quote Reply")) {
+                    onQuote()
                 }
             }
             if let onRetry {
