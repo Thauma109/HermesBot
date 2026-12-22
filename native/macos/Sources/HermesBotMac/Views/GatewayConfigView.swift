@@ -13,6 +13,10 @@ public enum GatewayConfigTab: String, CaseIterable, Identifiable {
     case endpoints
     case oauth
     case quota
+    case skills
+    case toolsets
+    case runtime
+    case mcp
 
     public var id: String { rawValue }
 
@@ -26,6 +30,10 @@ public enum GatewayConfigTab: String, CaseIterable, Identifiable {
         case .endpoints: return l.t("自定义端点", "Custom Endpoints")
         case .oauth: return l.t("供应商 OAuth", "Provider OAuth")
         case .quota: return l.t("配额总览", "Quota Overview")
+        case .skills: return l.t("Skills 与 Hub", "Skills & Hub")
+        case .toolsets: return l.t("工具集与终端", "Toolsets & Terminal")
+        case .runtime: return l.t("运行、委派与浏览器", "Runtime & Browser")
+        case .mcp: return l.t("MCP 服务", "MCP Servers")
         }
     }
 
@@ -39,6 +47,10 @@ public enum GatewayConfigTab: String, CaseIterable, Identifiable {
         case .endpoints: return "point.3.connected.trianglepath.dotted"
         case .oauth: return "person.badge.key"
         case .quota: return "gauge.with.dots.needle.67percent"
+        case .skills: return "wand.and.stars"
+        case .toolsets: return "wrench.and.screwdriver"
+        case .runtime: return "slider.horizontal.2.square"
+        case .mcp: return "puzzlepiece.extension"
         }
     }
 }
@@ -142,6 +154,30 @@ public struct GatewayConfigSheet: View {
                             ProviderOAuthPane(store: store, bot: bot, account: acc, client: client)
                         case .quota:
                             QuotaOverviewPane(store: store, bot: bot, account: acc, client: client)
+                        case .skills:
+                            if let stClient = store.skillsToolsMCPClient {
+                                SkillsAndHubPane(store: store, bot: bot, account: acc, client: stClient)
+                            }
+                        case .toolsets:
+                            if let stClient = store.skillsToolsMCPClient {
+                                ToolsetsAndTerminalPane(store: store, bot: bot, account: acc, client: stClient)
+                            }
+                        case .runtime:
+                            if let stClient = store.skillsToolsMCPClient {
+                                ProfileSettingsPane(
+                                    store: store,
+                                    bot: bot,
+                                    account: acc,
+                                    client: stClient,
+                                    titleZh: "运行、委派、浏览器与语音设置",
+                                    titleEn: "Runtime, Delegation, Browser & Voice",
+                                    sectionIds: ["runtime", "terminal", "containers", "browser", "delegation", "voice", "chat"]
+                                )
+                            }
+                        case .mcp:
+                            if let stClient = store.skillsToolsMCPClient {
+                                MCPServersPane(store: store, bot: bot, account: acc, client: stClient)
+                            }
                         }
                     }
                     .id("\(bot.id)::\(selectedTab.rawValue)")

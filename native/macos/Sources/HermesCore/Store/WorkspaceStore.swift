@@ -41,6 +41,7 @@ public final class WorkspaceStore {
     public let voiceController = VoiceInputController()
     public let speechController = SpeechPlaybackController()
     public let gatewaySettingsCache = GatewaySettingsCache()
+    public let mcpOAuthCoordinator = MCPOAuthLoopbackCoordinator()
     public var sessionModelByBot: [String: SessionModelState] = [:]
 
     // Concurrency guards (mirrors docs/architecture.md HISTORY-1, CREATE-1, loginVersion fencing & ReplyWatchdog)
@@ -66,6 +67,7 @@ public final class WorkspaceStore {
     private let dashboardClient: any DashboardGatewayProtocol
     private let groupClient: (any GroupChatGatewayProtocol)?
     public let modelsClient: (any DashboardModelsGatewayProtocol)?
+    public let skillsToolsMCPClient: (any DashboardSkillsToolsMCPGatewayProtocol)?
     private let apiClient: any APIGatewayProtocol
     private let keychain: KeychainStore
     private let persistence: WorkspacePersistence
@@ -79,6 +81,7 @@ public final class WorkspaceStore {
         dashboardClient: any DashboardGatewayProtocol = HermesDashboardClient(),
         groupClient: (any GroupChatGatewayProtocol)? = nil,
         modelsClient: (any DashboardModelsGatewayProtocol)? = nil,
+        skillsToolsMCPClient: (any DashboardSkillsToolsMCPGatewayProtocol)? = nil,
         apiClient: any APIGatewayProtocol = HermesAPIClient(),
         keychain: KeychainStore = .shared,
         persistence: WorkspacePersistence = WorkspacePersistence(),
@@ -87,6 +90,7 @@ public final class WorkspaceStore {
         self.dashboardClient = dashboardClient
         self.groupClient = groupClient ?? (dashboardClient as? any GroupChatGatewayProtocol)
         self.modelsClient = modelsClient ?? (dashboardClient as? any DashboardModelsGatewayProtocol)
+        self.skillsToolsMCPClient = skillsToolsMCPClient ?? (dashboardClient as? any DashboardSkillsToolsMCPGatewayProtocol)
         self.apiClient = apiClient
         self.keychain = keychain
         self.persistence = persistence
@@ -230,6 +234,9 @@ public final class WorkspaceStore {
         loginVersions[accountId] = next
         speechController.handleAccountChanged(accountId: accountId, currentLoginVersion: next)
         gatewaySettingsCache.invalidateAccount(accountId, newLoginVersion: next)
+        Task { [mcpOAuthCoordinator] in
+            await mcpOAuthCoordinator.cleanupAccount(accountId)
+        }
         return next
     }
 
@@ -429,6 +436,7 @@ public final class WorkspaceStore {
             selectedGroupRoomId = nil
         }
         accounts.removeAll { $0.id == accountId }
+        await mcpOAuthCoordinator.cleanupAccount(accountId)
         await dashboardClient.clearAccount(accountId)
         await mediaStore.clearAccount(accountId)
         keychain.deleteAllCredentials(for: accountId)
