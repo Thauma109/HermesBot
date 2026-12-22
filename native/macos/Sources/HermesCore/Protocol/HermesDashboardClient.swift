@@ -210,13 +210,25 @@ public actor DashboardSocket {
         if let id = JSONHelper.int(packet["id"]), packet["method"] == nil,
            let continuation = pending.removeValue(forKey: id) {
             if let errObj = packet["error"] as? [String: Any] {
-                let code = JSONHelper.int(errObj["code"]) ?? 0
+                let status = JSONHelper.int(errObj["code"]) ?? 0
                 let msg = JSONHelper.str(errObj["message"])
-                let expired = code == 401 || msg.lowercased().contains("token_expired")
+                let dataObj = JSONHelper.dict(errObj["data"])
+                let strCode = JSONHelper.str(dataObj["code"] ?? errObj["code_name"] ?? errObj["error_code"])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let detailStr = JSONHelper.str(dataObj["detail"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let rev = JSONHelper.int(dataObj["revision"] ?? dataObj["runtime_revision"])
+                let gen = JSONHelper.int(dataObj["execution_generation"] ?? dataObj["runtime_generation"])
+                let expired = status == 401
+                    || strCode.lowercased() == "token_expired"
+                    || msg.lowercased().contains("token_expired")
                 continuation.resume(throwing: HermesError(
                     message: msg.isEmpty ? "Hermes Dashboard 请求失败" : msg,
-                    statusCode: code,
-                    isAuthExpired: expired
+                    statusCode: status,
+                    code: strCode.isEmpty ? nil : strCode,
+                    isAuthExpired: expired,
+                    detail: detailStr.isEmpty ? nil : detailStr,
+                    revision: rev,
+                    executionGeneration: gen
                 ))
             } else {
                 continuation.resume(returning: JSONHelper.dict(packet["result"]))
@@ -310,7 +322,9 @@ public actor DashboardSocket {
 
 // MARK: - Hermes Dashboard High-Level Client
 
-public actor HermesDashboardClient {
+public actor HermesDashboardClient: DashboardGatewayProtocol {
+    public typealias RefreshExecutor = @Sendable (String, DashboardCredential, ProxyConfig) async throws -> (credential: DashboardCredential, access: DashboardAccess)
+
     private static let callbackURI = "http://127.0.0.1/hermes-bot-dashboard-login"
 
     private struct SocketEntry {
@@ -319,9 +333,18 @@ public actor HermesDashboardClient {
     }
 
     private var accessCache: [String: DashboardAccess] = [:]
+    private var inFlightRefreshes: [String: Task<DashboardAccess, Error>] = [:]
     private var sockets: [String: SocketEntry] = [:]
+    private let keychain: KeychainStore
+    private let customRefreshExecutor: RefreshExecutor?
 
-    public init() {}
+    public init(
+        keychain: KeychainStore = .shared,
+        refreshExecutor: RefreshExecutor? = nil
+    ) {
+        self.keychain = keychain
+        self.customRefreshExecutor = refreshExecutor
+    }
 
     /// Mirrors `loginDashboard` in `src/main/hermes/hermesDashboard.ts` (PKCE S256 password login).
     public func login(
@@ -435,46 +458,136 @@ public actor HermesDashboardClient {
 
     public func clearAccount(_ accountId: String) async {
         accessCache.removeValue(forKey: accountId)
+        inFlightRefreshes.removeValue(forKey: accountId)?.cancel()
         if let entry = sockets.removeValue(forKey: accountId) {
             await entry.socket.close()
         }
     }
 
+    /// Returns a valid access token. When `failedToken` is supplied (e.g., after an HTTP 401 or WS
+    /// `token_expired`), forces a single deduplicated refresh for that account if no sibling call has
+    /// already replaced the failed token, mirroring `hermesDashboardCore.ts`.
     public func validAccessToken(
         accountId: String,
         baseURL: String,
         proxy: ProxyConfig = ProxyConfig(),
-        keychain: KeychainStore = .shared
+        failedToken: String? = nil,
+        keychain overrideKeychain: KeychainStore? = nil
     ) async throws -> String {
+        let store = overrideKeychain ?? self.keychain
         if let cached = accessCache[accountId], !cached.isNearExpiry {
-            return cached.token
+            if failedToken == nil || cached.token != failedToken {
+                return cached.token
+            }
         }
-        guard let stored = try keychain.loadDashboardCredential(for: accountId) else {
+        if let inFlight = inFlightRefreshes[accountId] {
+            let refreshed = try await inFlight.value
+            return refreshed.token
+        }
+        guard let stored = try store.loadDashboardCredential(for: accountId) else {
             throw HermesError(message: "未找到已保存的 Dashboard 登录凭据，请重新登录", statusCode: 401, isAuthExpired: true)
         }
-        let refreshed = try await refresh(baseURL: baseURL, credential: stored, proxy: proxy)
-        try keychain.saveDashboardCredential(refreshed.credential, for: accountId)
-        accessCache[accountId] = refreshed.access
-        return refreshed.access.token
+        let executor = self.customRefreshExecutor
+        let refreshTask = Task<DashboardAccess, Error> { [self] in
+            let refreshed: (credential: DashboardCredential, access: DashboardAccess)
+            if let executor {
+                refreshed = try await executor(baseURL, stored, proxy)
+            } else {
+                refreshed = try await self.refresh(baseURL: baseURL, credential: stored, proxy: proxy)
+            }
+            try store.saveDashboardCredential(refreshed.credential, for: accountId)
+            return refreshed.access
+        }
+        inFlightRefreshes[accountId] = refreshTask
+        do {
+            let access = try await refreshTask.value
+            if inFlightRefreshes[accountId] == refreshTask {
+                inFlightRefreshes.removeValue(forKey: accountId)
+            }
+            accessCache[accountId] = access
+            return access.token
+        } catch {
+            if inFlightRefreshes[accountId] == refreshTask {
+                inFlightRefreshes.removeValue(forKey: accountId)
+            }
+            if let hermesErr = error as? HermesError {
+                throw hermesErr
+            }
+            throw HermesError(message: error.localizedDescription, statusCode: 401, isAuthExpired: true)
+        }
+    }
+
+    /// Executes an authenticated operation against Dashboard with automatic single-retry refresh on 401.
+    public func withFreshAuth<T>(
+        accountId: String,
+        baseURL: String,
+        proxy: ProxyConfig = ProxyConfig(),
+        keychain overrideKeychain: KeychainStore? = nil,
+        operation: (String) async throws -> T
+    ) async throws -> T {
+        let firstToken = try await validAccessToken(
+            accountId: accountId,
+            baseURL: baseURL,
+            proxy: proxy,
+            keychain: overrideKeychain
+        )
+        do {
+            return try await operation(firstToken)
+        } catch let error as HermesError where error.statusCode == 401 || error.isAuthExpired {
+            let nextToken = try await validAccessToken(
+                accountId: accountId,
+                baseURL: baseURL,
+                proxy: proxy,
+                failedToken: firstToken,
+                keychain: overrideKeychain
+            )
+            return try await operation(nextToken)
+        }
     }
 
     public func socket(
         accountId: String,
         baseURL: String,
         proxy: ProxyConfig = ProxyConfig(),
-        keychain: KeychainStore = .shared
+        forceReconnect: Bool = false,
+        keychain overrideKeychain: KeychainStore? = nil
     ) async throws -> DashboardSocket {
         if let existing = sockets[accountId] {
-            if existing.proxy == proxy, await !existing.socket.isEnded {
+            if !forceReconnect, existing.proxy == proxy, await !existing.socket.isEnded {
                 return existing.socket
             }
             sockets.removeValue(forKey: accountId)
             await existing.socket.close()
         }
-        let token = try await validAccessToken(accountId: accountId, baseURL: baseURL, proxy: proxy, keychain: keychain)
-        let fresh = try await DashboardSocket.connect(baseURL: baseURL, token: token, proxy: proxy)
+        let fresh = try await withFreshAuth(
+            accountId: accountId,
+            baseURL: baseURL,
+            proxy: proxy,
+            keychain: overrideKeychain
+        ) { token in
+            try await DashboardSocket.connect(baseURL: baseURL, token: token, proxy: proxy)
+        }
         sockets[accountId] = SocketEntry(socket: fresh, proxy: proxy)
         return fresh
+    }
+
+    private func callSocketWithAuthRetry(
+        accountId: String,
+        baseURL: String,
+        proxy: ProxyConfig,
+        method: String,
+        params: [String: Any] = [:],
+        timeoutSeconds: TimeInterval = 30
+    ) async throws -> [String: Any] {
+        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
+        do {
+            return try await sock.call(method: method, params: params, timeoutSeconds: timeoutSeconds)
+        } catch let error as HermesError where error.statusCode == 401 || error.isAuthExpired {
+            let staleToken = accessCache[accountId]?.token
+            _ = try await validAccessToken(accountId: accountId, baseURL: baseURL, proxy: proxy, failedToken: staleToken)
+            let refreshedSock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy, forceReconnect: true)
+            return try await refreshedSock.call(method: method, params: params, timeoutSeconds: timeoutSeconds)
+        }
     }
 
     // MARK: - Profile & Session Operations
@@ -484,8 +597,13 @@ public actor HermesDashboardClient {
         baseURL: String,
         proxy: ProxyConfig = ProxyConfig()
     ) async throws -> [BotProfile] {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
-        let res = try await sock.call(method: "profiles.list", params: ["include_sessions": false])
+        let res = try await callSocketWithAuthRetry(
+            accountId: accountId,
+            baseURL: baseURL,
+            proxy: proxy,
+            method: "profiles.list",
+            params: ["include_sessions": false]
+        )
         let rawList = JSONHelper.array(res["profiles"]).map(JSONHelper.dict)
         let groupName = URL(string: baseURL)?.host ?? "Hermes"
 
@@ -524,29 +642,79 @@ public actor HermesDashboardClient {
         profile: String,
         proxy: ProxyConfig = ProxyConfig()
     ) async throws -> [SessionSummary] {
+        let safeLimit = 50
         do {
-            let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
-            let res = try await sock.call(method: "session.list", params: [
+            let baseParams: [String: Any] = [
                 "profile": profile,
-                "limit": 40,
-                "scope": "stored"
-            ])
-            let items = JSONHelper.array(res["sessions"] ?? res["items"] ?? res["data"]).map(JSONHelper.dict)
-            return parseSessions(items)
+                "limit": safeLimit,
+                "include_hidden": false
+            ]
+            var storedParams = baseParams
+            storedParams["scope"] = "stored"
+            let first: [String: Any]
+            do {
+                first = try await callSocketWithAuthRetry(
+                    accountId: accountId,
+                    baseURL: baseURL,
+                    proxy: proxy,
+                    method: "session.list",
+                    params: storedParams
+                )
+            } catch let err as HermesError where Self.isListScopeFallbackError(err) {
+                first = try await callSocketWithAuthRetry(
+                    accountId: accountId,
+                    baseURL: baseURL,
+                    proxy: proxy,
+                    method: "session.list",
+                    params: baseParams
+                )
+            }
+
+            let rawItems = JSONHelper.array(first["sessions"] ?? first["items"] ?? first["data"]).map(JSONHelper.dict)
+            var rows = VisibleSessionRowMapper.mapRows(rawItems)
+
+            // On canonical v1.0.0 gateways, scope='stored' omits currently live sessions; merge scope='live' ahead.
+            if JSONHelper.str(first["scope"]) == "stored" {
+                var liveParams = baseParams
+                liveParams["scope"] = "live"
+                if let live = try? await callSocketWithAuthRetry(
+                    accountId: accountId,
+                    baseURL: baseURL,
+                    proxy: proxy,
+                    method: "session.list",
+                    params: liveParams
+                ) {
+                    let liveRows = VisibleSessionRowMapper.mapRows(
+                        JSONHelper.array(live["sessions"] ?? live["items"] ?? live["data"]).map(JSONHelper.dict)
+                    )
+                    if !liveRows.isEmpty {
+                        var seen: Set<String> = []
+                        var merged: [SessionSummary] = []
+                        for row in liveRows + rows {
+                            guard seen.insert(row.id).inserted else { continue }
+                            merged.append(row)
+                            if merged.count >= safeLimit { break }
+                        }
+                        rows = merged
+                    }
+                }
+            }
+            return rows
         } catch {
             // REST fallback `/api/sessions?profile=...`
-            let token = try await validAccessToken(accountId: accountId, baseURL: baseURL, proxy: proxy)
-            let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
-            defer { session.invalidateAndCancel() }
-            let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
-            let res = try await jsonRequest(
-                session: session,
-                url: "\(baseURL)/api/sessions?profile=\(encodedProfile)&limit=40",
-                method: "GET",
-                headers: ["Authorization": "Bearer \(token)"]
-            )
-            let items = JSONHelper.array(res["sessions"] ?? res["items"] ?? res["data"]).map(JSONHelper.dict)
-            return parseSessions(items)
+            return try await withFreshAuth(accountId: accountId, baseURL: baseURL, proxy: proxy) { token in
+                let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
+                defer { session.invalidateAndCancel() }
+                let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
+                let res = try await jsonRequest(
+                    session: session,
+                    url: "\(baseURL)/api/sessions?profile=\(encodedProfile)&limit=\(safeLimit)&order=recent",
+                    method: "GET",
+                    headers: ["Authorization": "Bearer \(token)"]
+                )
+                let items = JSONHelper.array(res["sessions"] ?? res["items"] ?? res["data"]).map(JSONHelper.dict)
+                return VisibleSessionRowMapper.mapRows(items)
+            }
         }
     }
 
@@ -557,34 +725,304 @@ public actor HermesDashboardClient {
         sessionId: String,
         proxy: ProxyConfig = ProxyConfig()
     ) async throws -> [ChatMessage] {
-        let token = try await validAccessToken(accountId: accountId, baseURL: baseURL, proxy: proxy)
-        let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 25)
-        defer { session.invalidateAndCancel() }
+        try await getSessionMessagesPage(
+            accountId: accountId,
+            baseURL: baseURL,
+            profile: profile,
+            sessionId: sessionId,
+            limit: 50,
+            offset: 0,
+            beforeCursor: nil,
+            proxy: proxy
+        ).messages
+    }
+
+    /// Mirrors `getSessionMessages` in `src/main/hermes/hermesDashboardAccount.ts` with
+    /// `before_cursor` pagination and HTTP 400 fallback to `offset`.
+    public func getSessionMessagesPage(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        limit: Int = 50,
+        offset: Int = 0,
+        beforeCursor: String? = nil,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> SessionMessagesPage {
+        let safeLimit = max(1, min(500, limit))
+        let safeOffset = max(0, offset)
+        let trimmedCursor = beforeCursor?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cursor = trimmedCursor, !cursor.isEmpty {
+            if cursor.count > 512 || cursor.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) {
+                throw HermesError(message: "会话历史游标无效", statusCode: 400)
+            }
+        }
+
+        let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
+        func buildURL(useCursor: Bool) -> String {
+            var comps = URLComponents(string: "\(baseURL)/api/sessions/\(encodedId)/messages")!
+            var items = [
+                URLQueryItem(name: "profile", value: profile),
+                URLQueryItem(name: "limit", value: String(safeLimit)),
+                URLQueryItem(name: "order", value: "latest"),
+                URLQueryItem(name: "include_compacted", value: "true")
+            ]
+            if useCursor, let cursor = trimmedCursor, !cursor.isEmpty {
+                items.append(URLQueryItem(name: "before_cursor", value: cursor))
+            } else if safeOffset > 0 {
+                items.append(URLQueryItem(name: "offset", value: String(safeOffset)))
+            }
+            comps.queryItems = items
+            return comps.url!.absoluteString
+        }
+
+        var usedFallback = false
+        let res: [String: Any]
+        do {
+            res = try await withFreshAuth(accountId: accountId, baseURL: baseURL, proxy: proxy) { token in
+                let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 25)
+                defer { session.invalidateAndCancel() }
+                return try await jsonRequest(
+                    session: session,
+                    url: buildURL(useCursor: trimmedCursor?.isEmpty == false),
+                    method: "GET",
+                    headers: ["Authorization": "Bearer \(token)"]
+                )
+            }
+        } catch let error as HermesError where trimmedCursor?.isEmpty == false && error.statusCode == 400 {
+            usedFallback = true
+            res = try await withFreshAuth(accountId: accountId, baseURL: baseURL, proxy: proxy) { token in
+                let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 25)
+                defer { session.invalidateAndCancel() }
+                return try await jsonRequest(
+                    session: session,
+                    url: buildURL(useCursor: false),
+                    method: "GET",
+                    headers: ["Authorization": "Bearer \(token)"]
+                )
+            }
+        }
+
+        return try SessionMessagesPageMapper.mapPage(
+            response: res,
+            requestedLimit: safeLimit,
+            requestedOffset: safeOffset,
+            cursorFallback: usedFallback
+        )
+    }
+
+    public func fetchSessionMutationFence(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> SessionMutationFence? {
         let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
         let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
-        let res = try await jsonRequest(
-            session: session,
-            url: "\(baseURL)/api/sessions/\(encodedId)/messages?profile=\(encodedProfile)&limit=50",
-            method: "GET",
-            headers: ["Authorization": "Bearer \(token)"]
-        )
-        let rawMessages = JSONHelper.array(res["messages"] ?? res["items"] ?? res["data"]).map(JSONHelper.dict)
-        return rawMessages.compactMap { row in
-            let roleRaw = JSONHelper.str(row["role"]).lowercased()
-            let role: MessageRole
-            switch roleRaw {
-            case "user": role = .user
-            case "assistant": role = .assistant
-            default: return nil
+        let snapshot: [String: Any]
+        do {
+            snapshot = try await withFreshAuth(accountId: accountId, baseURL: baseURL, proxy: proxy) { token in
+                let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 15)
+                defer { session.invalidateAndCancel() }
+                return try await jsonRequest(
+                    session: session,
+                    url: "\(baseURL)/api/sessions/\(encodedId)/mutation-snapshot?profile=\(encodedProfile)",
+                    method: "GET",
+                    headers: ["Authorization": "Bearer \(token)"]
+                )
             }
-            let text = Self.extractMessageText(row["content"] ?? row["text"])
-            let reasoning = JSONHelper.str(row["reasoning"] ?? row["thinking"]).isEmpty
-                ? nil : JSONHelper.str(row["reasoning"] ?? row["thinking"])
-            let id = JSONHelper.str(row["id"] ?? row["message_id"]).isEmpty
-                ? UUID().uuidString.lowercased() : JSONHelper.str(row["id"] ?? row["message_id"])
-            let date = JSONHelper.date(row["created_at"] ?? row["timestamp"]) ?? Date()
-            return ChatMessage(id: id, role: role, text: text, reasoning: reasoning, createdAt: date, delivery: .sent)
+        } catch let error as HermesError where [404, 405, 501].contains(error.statusCode) {
+            return nil
         }
+
+        guard JSONHelper.str(snapshot["session_id"]) == sessionId,
+              let exists = JSONHelper.bool(snapshot["exists"]) else {
+            throw HermesError(message: "网关未确认当前会话版本")
+        }
+        if !exists {
+            return SessionMutationFence(exists: false)
+        }
+        guard let rev = JSONHelper.int(snapshot["runtime_revision"]),
+              let gen = JSONHelper.int(snapshot["runtime_generation"]) else {
+            throw HermesError(message: "网关未确认当前会话版本")
+        }
+        return SessionMutationFence(exists: true, expectedRevision: rev, expectedGeneration: gen)
+    }
+
+    /// Mirrors `updateDashboardSession` in `src/main/hermes/hermesDashboardSessionData.ts` (`PATCH /api/sessions/:id`).
+    public func updateSession(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        title: String? = nil,
+        pinned: Bool? = nil,
+        archived: Bool? = nil,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws {
+        guard !sessionId.isEmpty, !sessionId.hasPrefix("draft-") else {
+            throw HermesError(message: "草稿会话无需在网关重命名", statusCode: 400)
+        }
+        let fence = try await fetchSessionMutationFence(
+            accountId: accountId,
+            baseURL: baseURL,
+            profile: profile,
+            sessionId: sessionId,
+            proxy: proxy
+        )
+        if let fence, !fence.exists {
+            throw HermesError(message: "此会话已不存在，请刷新会话列表", statusCode: 404)
+        }
+        var body: [String: Any] = ["profile": profile]
+        if let fence {
+            body["request_id"] = UUID().uuidString.lowercased()
+            body["expected_revision"] = fence.expectedRevision
+            body["expected_generation"] = fence.expectedGeneration
+        }
+        if let title { body["title"] = title.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let pinned { body["pinned"] = pinned }
+        if let archived { body["archived"] = archived }
+
+        let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
+        _ = try await withFreshAuth(accountId: accountId, baseURL: baseURL, proxy: proxy) { token in
+            let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
+            defer { session.invalidateAndCancel() }
+            return try await jsonRequest(
+                session: session,
+                url: "\(baseURL)/api/sessions/\(encodedId)",
+                method: "PATCH",
+                headers: ["Authorization": "Bearer \(token)"],
+                body: body
+            )
+        }
+    }
+
+    /// Mirrors `rewindSession` in `src/main/hermes/hermesDashboardSessionParity.ts`.
+    public func rewindSession(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        targetMessageId: Int,
+        preserveCompactionHandoff: Bool? = nil,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> RewindSessionResult {
+        guard !sessionId.hasPrefix("draft-") else {
+            throw HermesError(message: "当前草稿会话还没有可回退的历史消息", statusCode: 400)
+        }
+        guard targetMessageId >= 1 else {
+            throw HermesError(message: "回退目标消息行号无效", statusCode: 400)
+        }
+
+        let requestId = UUID().uuidString.lowercased()
+        var payload: [String: Any] = ["target_message_id": targetMessageId]
+        if let preserveCompactionHandoff {
+            payload["preserve_compaction_handoff"] = preserveCompactionHandoff
+        }
+
+        func readFence() async throws -> SessionMutationFence? {
+            if let snapshot = try await fetchSessionMutationFence(
+                accountId: accountId,
+                baseURL: baseURL,
+                profile: profile,
+                sessionId: sessionId,
+                proxy: proxy
+            ) {
+                if !snapshot.exists {
+                    throw HermesError(message: "此会话已不存在，请刷新会话列表", statusCode: 404)
+                }
+                return snapshot
+            }
+            // Fallback for older gateways: probe via session.resume
+            if let resumed = try? await callSocketWithAuthRetry(
+                accountId: accountId,
+                baseURL: baseURL,
+                proxy: proxy,
+                method: "session.resume",
+                params: ["profile": profile, "session_id": sessionId, "omit_messages": true],
+                timeoutSeconds: 8
+            ),
+               let rev = JSONHelper.int(resumed["revision"]),
+               let gen = JSONHelper.int(resumed["execution_generation"]) {
+                return SessionMutationFence(exists: true, expectedRevision: rev, expectedGeneration: gen)
+            }
+            return nil
+        }
+
+        guard var fence = try await readFence() else {
+            throw HermesError(message: "当前 Hermes 网关版本不支持会话回退", statusCode: 501, code: "rewind-unsupported")
+        }
+
+        var response: [String: Any]?
+        for attempt in 0..<2 {
+            do {
+                response = try await callSocketWithAuthRetry(
+                    accountId: accountId,
+                    baseURL: baseURL,
+                    proxy: proxy,
+                    method: "session.mutate",
+                    params: [
+                        "profile": profile,
+                        "session_id": sessionId,
+                        "request_id": requestId,
+                        "expected_revision": fence.expectedRevision,
+                        "expected_generation": fence.expectedGeneration,
+                        "operation": "rewind",
+                        "payload": payload
+                    ]
+                )
+                break
+            } catch let err as HermesError {
+                if Self.isUnsupportedRpcError(err) || err.code == "unsupported_control" {
+                    throw HermesError(message: "当前 Hermes 网关版本不支持会话回退", statusCode: 501, code: "rewind-unsupported")
+                }
+                if err.code == "session_busy" || err.code == "session-busy" {
+                    throw HermesError(message: "当前会话仍在运行，请先停止当前回复后再回退", statusCode: 409, code: "session_busy")
+                }
+                if err.code == "invalid_params" {
+                    let combined = "\(err.message) \(err.detail ?? "")".lowercased()
+                    if combined.contains("compacted") || combined.contains("summary") || combined.contains("压缩") {
+                        throw HermesError(message: "该消息已被上下文压缩归档，无法回退到此位置", statusCode: 400, code: "rewind-compacted")
+                    }
+                    throw HermesError(message: "目标用户消息已不在当前活跃历史中，无法回退", statusCode: 400, code: "invalid_params")
+                }
+                let isConflict = err.code == "revision_conflict" || err.code == "stale_generation"
+                if !isConflict || attempt > 0 { throw err }
+                if let rev = err.revision, let gen = err.executionGeneration {
+                    fence = SessionMutationFence(exists: true, expectedRevision: rev, expectedGeneration: gen)
+                } else if let refreshed = try await readFence() {
+                    fence = refreshed
+                } else {
+                    throw err
+                }
+            }
+        }
+
+        guard let result = response else {
+            throw HermesError(message: "会话状态刚刚变化，请刷新后重试回退", statusCode: 409, code: "revision_conflict")
+        }
+        guard SessionMutationReceiptValidator.matchesRewindReceipt(
+            result,
+            sessionId: sessionId,
+            targetMessageId: targetMessageId,
+            requestId: requestId,
+            profile: profile
+        ) else {
+            throw HermesError(message: "网关未确认回退，请刷新会话后再试", statusCode: 409, code: "rewind-unconfirmed")
+        }
+
+        let targetObj = JSONHelper.dict(result["target_message"])
+        let rawTargetText = SessionMessagesPageMapper.extractMessageText(targetObj["content"])
+        return RewindSessionResult(
+            sessionId: sessionId,
+            rewoundCount: JSONHelper.int(result["rewound_count"]) ?? 0,
+            targetMessageId: targetMessageId,
+            targetText: rawTargetText.isEmpty ? nil : rawTargetText,
+            revision: JSONHelper.int(result["revision"]),
+            executionGeneration: JSONHelper.int(result["execution_generation"]),
+            newHeadId: JSONHelper.int(result["new_head_id"])
+        )
     }
 
     public func deleteSession(
@@ -595,20 +1033,26 @@ public actor HermesDashboardClient {
         proxy: ProxyConfig = ProxyConfig()
     ) async throws {
         do {
-            let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
-            _ = try await sock.call(method: "session.delete", params: ["profile": profile, "session_id": sessionId])
-        } catch {
-            let token = try await validAccessToken(accountId: accountId, baseURL: baseURL, proxy: proxy)
-            let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
-            defer { session.invalidateAndCancel() }
-            let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
-            let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
-            _ = try await jsonRequest(
-                session: session,
-                url: "\(baseURL)/api/sessions/\(encodedId)?profile=\(encodedProfile)",
-                method: "DELETE",
-                headers: ["Authorization": "Bearer \(token)"]
+            _ = try await callSocketWithAuthRetry(
+                accountId: accountId,
+                baseURL: baseURL,
+                proxy: proxy,
+                method: "session.delete",
+                params: ["profile": profile, "session_id": sessionId]
             )
+        } catch {
+            _ = try await withFreshAuth(accountId: accountId, baseURL: baseURL, proxy: proxy) { token in
+                let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
+                defer { session.invalidateAndCancel() }
+                let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
+                let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
+                return try await jsonRequest(
+                    session: session,
+                    url: "\(baseURL)/api/sessions/\(encodedId)?profile=\(encodedProfile)",
+                    method: "DELETE",
+                    headers: ["Authorization": "Bearer \(token)"]
+                )
+            }
         }
     }
 
@@ -620,12 +1064,17 @@ public actor HermesDashboardClient {
         text: String,
         proxy: ProxyConfig = ProxyConfig()
     ) async throws {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
-        _ = try await sock.call(method: "session.redirect", params: [
-            "profile": profile,
-            "session_id": sessionId,
-            "text": text
-        ])
+        _ = try await callSocketWithAuthRetry(
+            accountId: accountId,
+            baseURL: baseURL,
+            proxy: proxy,
+            method: "session.redirect",
+            params: [
+                "profile": profile,
+                "session_id": sessionId,
+                "text": text
+            ]
+        )
     }
 
     public func interruptSession(
@@ -635,11 +1084,16 @@ public actor HermesDashboardClient {
         sessionId: String,
         proxy: ProxyConfig = ProxyConfig()
     ) async throws {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
-        _ = try await sock.call(method: "session.interrupt", params: [
-            "profile": profile,
-            "session_id": sessionId
-        ])
+        _ = try await callSocketWithAuthRetry(
+            accountId: accountId,
+            baseURL: baseURL,
+            proxy: proxy,
+            method: "session.interrupt",
+            params: [
+                "profile": profile,
+                "session_id": sessionId
+            ]
+        )
     }
 
     public func decideApproval(
@@ -651,13 +1105,18 @@ public actor HermesDashboardClient {
         decision: ApprovalDecision,
         proxy: ProxyConfig = ProxyConfig()
     ) async throws {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
-        _ = try await sock.call(method: "approval.respond", params: [
-            "profile": profile,
-            "session_id": sessionId,
-            "request_id": approvalId,
-            "choice": decision.hermesChoice
-        ])
+        _ = try await callSocketWithAuthRetry(
+            accountId: accountId,
+            baseURL: baseURL,
+            proxy: proxy,
+            method: "approval.respond",
+            params: [
+                "profile": profile,
+                "session_id": sessionId,
+                "request_id": approvalId,
+                "choice": decision.hermesChoice
+            ]
+        )
     }
 
     public func decideClarify(
@@ -669,16 +1128,23 @@ public actor HermesDashboardClient {
         answer: String,
         proxy: ProxyConfig = ProxyConfig()
     ) async throws {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
-        _ = try await sock.call(method: "clarify.respond", params: [
-            "profile": profile,
-            "session_id": sessionId,
-            "request_id": clarifyId,
-            "answer": answer
-        ])
+        _ = try await callSocketWithAuthRetry(
+            accountId: accountId,
+            baseURL: baseURL,
+            proxy: proxy,
+            method: "clarify.respond",
+            params: [
+                "profile": profile,
+                "session_id": sessionId,
+                "request_id": clarifyId,
+                "answer": answer
+            ]
+        )
     }
 
     /// Streams a chat turn over the Dashboard WebSocket (`session.resume`/`session.create` + `prompt.submit`).
+    /// Parses both canonical v1.0 JSON-RPC notifications (`method: "event"`) and legacy flat frames.
+    /// On mid-turn disconnect after submission, reconnects and resumes listening without re-submitting the prompt.
     public func streamTurn(
         accountId: String,
         baseURL: String,
@@ -689,30 +1155,49 @@ public actor HermesDashboardClient {
         proxy: ProxyConfig = ProxyConfig(),
         onEvent: @escaping @Sendable (GatewayStreamEvent) -> Void
     ) async throws {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
-        let scope: [String: Any] = ["profile": profile]
+        var sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
 
         // 1. Resume existing session or create a new runtime session
         let runtimeSessionId: String
+        let storedSessionId: String
         if let existing = sessionId, !existing.isEmpty, !existing.hasPrefix("draft-") {
-            let resumed = try await sock.call(method: "session.resume", params: [
-                "profile": profile,
-                "session_id": existing,
-                "omit_messages": true
-            ])
-            runtimeSessionId = JSONHelper.str(resumed["session_id"]).isEmpty ? existing : JSONHelper.str(resumed["session_id"])
+            let resumed = try await callSocketWithAuthRetry(
+                accountId: accountId,
+                baseURL: baseURL,
+                proxy: proxy,
+                method: "session.resume",
+                params: [
+                    "profile": profile,
+                    "session_id": existing,
+                    "omit_messages": true
+                ]
+            )
+            sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
+            let resolvedRuntime = JSONHelper.str(resumed["session_id"])
+            let resolvedStored = JSONHelper.str(resumed["stored_session_id"])
+            runtimeSessionId = resolvedRuntime.isEmpty ? existing : resolvedRuntime
+            storedSessionId = resolvedStored.isEmpty ? existing : resolvedStored
         } else {
-            let created = try await sock.call(method: "session.create", params: [
-                "profile": profile,
-                "title": "Bot Chat"
-            ])
+            let created = try await callSocketWithAuthRetry(
+                accountId: accountId,
+                baseURL: baseURL,
+                proxy: proxy,
+                method: "session.create",
+                params: [
+                    "profile": profile,
+                    "title": "Bot Chat"
+                ]
+            )
+            sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
             let sid = JSONHelper.str(created["session_id"])
             guard !sid.isEmpty else {
                 throw HermesError(message: "网关未返回有效的会话 ID")
             }
             runtimeSessionId = sid
+            let stored = JSONHelper.str(created["stored_session_id"])
+            storedSessionId = stored.isEmpty ? sid : stored
         }
-        onEvent(.sessionResolved(sessionId: runtimeSessionId))
+        onEvent(.sessionResolved(sessionId: storedSessionId))
 
         // 2. Attach images/files if present
         for item in attachments {
@@ -737,117 +1222,135 @@ public actor HermesDashboardClient {
         }
 
         // 3. Subscribe to frames BEFORE calling `prompt.submit`
-        let (listenerId, stream) = await sock.events()
-        defer { Task { await sock.removeListener(listenerId) } }
+        var (listenerId, stream) = await sock.events()
+        var currentSock = sock
+        defer {
+            let lid = listenerId
+            let s = currentSock
+            Task { await s.removeListener(lid) }
+        }
 
-        var submitParams = scope
-        submitParams["session_id"] = runtimeSessionId
-        submitParams["text"] = text
-        submitParams["queued"] = true
-
+        let submitParams: [String: Any] = [
+            "profile": profile,
+            "session_id": runtimeSessionId,
+            "text": text,
+            "queued": true
+        ]
         _ = try await sock.call(method: "prompt.submit", params: submitParams)
 
-        // 4. Consume turn events until `message.complete`, `error`, or Task cancellation
-        for await packet in stream {
-            if Task.isCancelled { break }
-            let eventType = JSONHelper.str(packet["event"] ?? packet["method"])
-            let data = JSONHelper.dict(packet["data"] ?? packet["params"])
-            let frameSession = JSONHelper.str(data["session_id"])
-            if !frameSession.isEmpty && frameSession != runtimeSessionId {
-                continue
+        // 4. Consume turn events with mid-stream reconnect recovery (never re-submitting `prompt.submit`).
+        var reconnectAttempts = 0
+        let maxReconnectAttempts = 2
+        var receivedTerminalEvent = false
+
+        while !receivedTerminalEvent {
+            for await packet in stream {
+                if Task.isCancelled { return }
+                guard let parsed = DashboardFrameParser.parse(packet) else { continue }
+                guard DashboardFrameParser.matchesTurnSession(
+                    parsed,
+                    runtimeSessionId: runtimeSessionId,
+                    storedSessionId: storedSessionId
+                ) else { continue }
+                guard let event = DashboardFrameParser.toStreamEvent(parsed, runtimeSessionId: runtimeSessionId) else {
+                    continue
+                }
+                onEvent(event)
+                switch event {
+                case .completed, .failed:
+                    receivedTerminalEvent = true
+                default:
+                    break
+                }
+                if receivedTerminalEvent { return }
             }
 
-            switch eventType {
-            case "message.delta":
-                let delta = JSONHelper.str(data["delta"] ?? data["text"] ?? data["content"])
-                if !delta.isEmpty { onEvent(.textDelta(delta)) }
-            case "message.interim":
-                let full = JSONHelper.str(data["text"] ?? data["content"])
-                if !full.isEmpty { onEvent(.textReplace(full)) }
-            case "reasoning.delta", "thinking.delta":
-                let delta = JSONHelper.str(data["delta"] ?? data["text"])
-                if !delta.isEmpty { onEvent(.reasoningDelta(delta)) }
-            case "tool.start", "tool.progress", "tool.complete":
-                let tid = JSONHelper.str(data["tool_call_id"] ?? data["id"]).isEmpty
-                    ? UUID().uuidString : JSONHelper.str(data["tool_call_id"] ?? data["id"])
-                let tname = JSONHelper.str(data["tool_name"] ?? data["name"])
-                let summary = JSONHelper.str(data["summary"] ?? data["message"])
-                let status: ToolStatus = eventType == "tool.complete"
-                    ? (JSONHelper.bool(data["is_error"]) == true ? .errored : .completed)
-                    : .running
-                onEvent(.toolUpdate(ToolCallView(
-                    id: tid,
-                    name: tname.isEmpty ? "tool" : tname,
-                    status: status,
-                    summary: summary.isEmpty ? nil : summary
-                )))
-            case "status.update":
-                let code = JSONHelper.str(data["status"] ?? data["code"])
-                let statusText = JSONHelper.str(data["message"] ?? data["text"])
-                onEvent(.activity(code: code.isEmpty ? "working" : code, text: statusText.isEmpty ? nil : statusText))
-            case "approval.request":
-                let reqId = JSONHelper.str(data["request_id"] ?? data["id"])
-                if !reqId.isEmpty {
-                    let tool = JSONHelper.str(data["tool_name"] ?? data["tool"])
-                    let cmd = JSONHelper.str(data["command"] ?? data["preview"] ?? data["arguments"])
-                    let desc = JSONHelper.str(data["description"])
-                    let risk = JSONHelper.str(data["risk_level"])
-                    onEvent(.approvalRequired(ApprovalRequest(
-                        id: reqId,
-                        sessionId: runtimeSessionId,
-                        toolName: tool.isEmpty ? "shell" : tool,
-                        command: cmd,
-                        description: desc.isEmpty ? nil : desc,
-                        riskLevel: risk.isEmpty ? nil : risk
-                    )))
+            if Task.isCancelled { return }
+
+            // Socket stream ended unexpectedly mid-turn: try reconnecting and resuming instead of re-sending prompt.
+            if reconnectAttempts >= maxReconnectAttempts {
+                // Before surfacing a disconnect error, probe latest stored transcript in case reply completed during disconnect.
+                if let page = try? await getSessionMessagesPage(
+                    accountId: accountId,
+                    baseURL: baseURL,
+                    profile: profile,
+                    sessionId: storedSessionId,
+                    limit: 6,
+                    offset: 0,
+                    beforeCursor: nil,
+                    proxy: proxy
+                ),
+                   let latestAssistant = page.messages.last,
+                   latestAssistant.role == .assistant,
+                   !latestAssistant.text.isEmpty {
+                    onEvent(.textReplace(latestAssistant.text))
+                    onEvent(.completed(finalText: latestAssistant.text))
+                    return
                 }
-            case "approval.settled", "approval.cancelled":
-                let reqId = JSONHelper.str(data["request_id"] ?? data["id"])
-                if !reqId.isEmpty { onEvent(.approvalSettled(id: reqId)) }
-            case "clarify.request":
-                let reqId = JSONHelper.str(data["request_id"] ?? data["id"])
-                if !reqId.isEmpty {
-                    let q = JSONHelper.str(data["question"] ?? data["prompt"])
-                    let opts = JSONHelper.array(data["options"]).map { JSONHelper.str($0) }.filter { !$0.isEmpty }
-                    onEvent(.clarifyRequired(ClarifyRequest(
-                        id: reqId,
-                        sessionId: runtimeSessionId,
-                        question: q,
-                        options: opts
-                    )))
+                throw HermesError(message: "连接中断，未能确认回复结果；请刷新会话查看历史，避免重复发送")
+            }
+
+            reconnectAttempts += 1
+            onEvent(.activity(code: "reconnecting", text: "连接中断，正在重连续收 (\(reconnectAttempts)/\(maxReconnectAttempts))…"))
+            let backoffNs = UInt64(reconnectAttempts) * 1_200_000_000
+            try await Task.sleep(nanoseconds: backoffNs)
+            if Task.isCancelled { return }
+
+            await currentSock.removeListener(listenerId)
+            let recoveredSock = try await socket(
+                accountId: accountId,
+                baseURL: baseURL,
+                proxy: proxy,
+                forceReconnect: true
+            )
+            currentSock = recoveredSock
+            let nextSub = await recoveredSock.events()
+            listenerId = nextSub.id
+            stream = nextSub.stream
+
+            // Re-attach to runtime session without submitting the prompt again.
+            if let resumed = try? await recoveredSock.call(method: "session.resume", params: [
+                "profile": profile,
+                "session_id": storedSessionId,
+                "omit_messages": true
+            ]) {
+                let busy = JSONHelper.bool(resumed["busy"] ?? resumed["running"] ?? resumed["active"])
+                if busy == false {
+                    if let page = try? await getSessionMessagesPage(
+                        accountId: accountId,
+                        baseURL: baseURL,
+                        profile: profile,
+                        sessionId: storedSessionId,
+                        limit: 6,
+                        offset: 0,
+                        beforeCursor: nil,
+                        proxy: proxy
+                    ),
+                       let latestAssistant = page.messages.last,
+                       latestAssistant.role == .assistant,
+                       !latestAssistant.text.isEmpty {
+                        onEvent(.textReplace(latestAssistant.text))
+                        onEvent(.completed(finalText: latestAssistant.text))
+                        return
+                    }
                 }
-            case "clarify.settled":
-                let reqId = JSONHelper.str(data["request_id"] ?? data["id"])
-                if !reqId.isEmpty { onEvent(.clarifySettled(id: reqId)) }
-            case "session.title":
-                let title = JSONHelper.str(data["title"])
-                if !title.isEmpty { onEvent(.sessionTitle(title)) }
-            case "session.usage", "session.info":
-                let used = JSONHelper.int(data["context_tokens"] ?? data["used"])
-                let limit = JSONHelper.int(data["context_limit"] ?? data["limit"])
-                let usage = (used != nil && limit != nil) ? ContextUsage(used: used!, limit: limit!) : nil
-                let model = JSONHelper.str(data["model"])
-                let cwd = JSONHelper.str(data["cwd"])
-                let tps = JSONHelper.double(data["tokens_per_second"])
-                onEvent(.sessionDetails(SessionDetails(
-                    usage: usage,
-                    title: JSONHelper.str(data["title"]).isEmpty ? nil : JSONHelper.str(data["title"]),
-                    cwd: cwd.isEmpty ? nil : cwd,
-                    model: model.isEmpty ? nil : model,
-                    tokensPerSecond: tps
-                )))
-            case "message.complete":
-                let finalText = JSONHelper.str(data["text"] ?? data["content"])
-                onEvent(.completed(finalText: finalText.isEmpty ? nil : finalText))
-                return
-            case "error":
-                let msg = JSONHelper.str(data["message"] ?? data["error"])
-                onEvent(.failed(msg.isEmpty ? "网关返回未知错误" : msg))
-                return
-            default:
-                break
             }
         }
+    }
+
+    private static func isListScopeFallbackError(_ error: HermesError) -> Bool {
+        error.code == "invalid_params"
+            || error.statusCode == -32602
+            || error.statusCode == 4000
+            || (error.statusCode == 4001 && (error.code == nil || error.code == "invalid_params"))
+    }
+
+    private static func isUnsupportedRpcError(_ error: HermesError) -> Bool {
+        error.statusCode == -32601
+            || error.statusCode == 405
+            || error.statusCode == 501
+            || error.code == "method_not_found"
+            || error.code == "unsupported"
     }
 
     // MARK: - Helpers
@@ -878,9 +1381,11 @@ public actor HermesDashboardClient {
         if status == 401 || status == 403 {
             let msg = JSONHelper.str(parsed["detail"] ?? parsed["error"] ?? parsed["message"])
             throw HermesError(
-                message: msg.isEmpty ? "Hermes 验证失败或登录已过期，请重新登录" : msg,
+                message: msg.isEmpty
+                    ? (status == 401 ? "Hermes 验证失败或登录已过期，请重新登录" : "没有权限执行该 Hermes Dashboard 操作 (HTTP 403)")
+                    : msg,
                 statusCode: status,
-                isAuthExpired: true
+                isAuthExpired: status == 401
             )
         }
         guard (200..<300).contains(status) else {
@@ -920,37 +1425,6 @@ public actor HermesDashboardClient {
             }
         }
         return nil
-    }
-
-    private func parseSessions(_ items: [[String: Any]]) -> [SessionSummary] {
-        items.compactMap { row in
-            let id = JSONHelper.str(row["id"] ?? row["session_id"])
-            guard !id.isEmpty else { return nil }
-            let title = JSONHelper.str(row["title"]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let updatedAt = JSONHelper.date(row["updated_at"] ?? row["last_activity_at"] ?? row["created_at"]) ?? Date()
-            return SessionSummary(
-                id: id,
-                title: title.isEmpty ? "Bot Chat" : title,
-                model: JSONHelper.str(row["model"]).isEmpty ? nil : JSONHelper.str(row["model"]),
-                updatedAt: updatedAt,
-                messageCount: JSONHelper.int(row["message_count"]),
-                pinned: JSONHelper.bool(row["pinned"]) ?? false
-            )
-        }
-    }
-
-    private static func extractMessageText(_ raw: Any?) -> String {
-        if let s = raw as? String { return s }
-        if let parts = raw as? [[String: Any]] {
-            return parts.compactMap { part in
-                let type = JSONHelper.str(part["type"])
-                if type == "text" || type == "output_text" || type == "input_text" {
-                    return JSONHelper.str(part["text"])
-                }
-                return nil
-            }.joined(separator: "\n")
-        }
-        return ""
     }
 
     private static func defaultShape(for seed: String) -> String {

@@ -6,12 +6,26 @@ public struct HermesError: LocalizedError, Sendable {
     public let statusCode: Int
     public let code: String?
     public let isAuthExpired: Bool
+    public let detail: String?
+    public let revision: Int?
+    public let executionGeneration: Int?
 
-    public init(message: String, statusCode: Int = 0, code: String? = nil, isAuthExpired: Bool = false) {
+    public init(
+        message: String,
+        statusCode: Int = 0,
+        code: String? = nil,
+        isAuthExpired: Bool = false,
+        detail: String? = nil,
+        revision: Int? = nil,
+        executionGeneration: Int? = nil
+    ) {
         self.message = message
         self.statusCode = statusCode
         self.code = code
         self.isAuthExpired = isAuthExpired
+        self.detail = detail
+        self.revision = revision
+        self.executionGeneration = executionGeneration
     }
 
     public var errorDescription: String? { message }

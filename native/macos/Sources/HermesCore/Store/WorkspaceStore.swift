@@ -2,8 +2,12 @@ import Foundation
 import Observation
 
 /// Central `@MainActor @Observable` workspace coordinator for the native macOS Hermes Bot app.
-/// Enforces login-version fencing (`loginVersions`), per-bot session creation locks (`creatingSessionBots`),
-/// and non-blocking atomic workspace persistence (without ever writing raw secrets to disk).
+/// Enforces:
+/// - Login-version fencing (`loginVersions`)
+/// - `HISTORY-1` session history versioning & deletion tombstones (`historyGuard`)
+/// - `CREATE-1` unified per-bot session creation guard & lock (`creatingSessionBots`)
+/// - Per-bot FIFO send queue, Steer, Stop & Send, retry (preserving attachments), and `ReplyWatchdog`
+/// - Non-blocking atomic workspace persistence without ever writing raw secrets to disk
 @MainActor
 @Observable
 public final class WorkspaceStore {
@@ -12,6 +16,7 @@ public final class WorkspaceStore {
     public var selectedBotId: String?
     public var sessionsByBot: [String: [SessionSummary]] = [:]
     public var messagesByScope: [String: [ChatMessage]] = [:]
+    public var paginationByScope: [String: SessionPaginationState] = [:]
     public var preferences: AppPreferences = AppPreferences()
 
     // Live per-bot runtime state (not persisted)
@@ -21,24 +26,40 @@ public final class WorkspaceStore {
     public var approvalsByBot: [String: [ApprovalRequest]] = [:]
     public var clarifiesByBot: [String: [ClarifyRequest]] = [:]
     public var sessionDetailsByBot: [String: SessionDetails] = [:]
+    public var queuedSendsByBot: [String: [QueuedSendItem]] = [:]
+    public var loadingEarlierScopes: Set<String> = []
+    public var rewindingScopes: Set<String> = []
     public var bannerError: String?
     public var isSyncingGateways: Bool = false
 
-    // Concurrency guards (mirrors docs/architecture.md CREATE-1 & loginVersion fencing)
+    // Concurrency guards (mirrors docs/architecture.md HISTORY-1, CREATE-1, loginVersion fencing & ReplyWatchdog)
     private var loginVersions: [String: UInt64] = [:]
+    private var historyGuard = SessionHistoryGuard()
     private var creatingSessionBots: Set<String> = []
     private var activeTasksByBot: [String: Task<Void, Never>] = [:]
     private var activeRunIdByBot: [String: String] = [:]
+    private var activeStreamContextByBot: [String: ActiveTurnContext] = [:]
+    private var replyWatchdog = ReplyWatchdog()
+    private var watchdogTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
 
-    private let dashboardClient: HermesDashboardClient
-    private let apiClient: HermesAPIClient
+    private struct ActiveTurnContext {
+        let accountId: String
+        let loginVersion: UInt64
+        var sessionId: String?
+        var scope: String
+        let userMessageId: String
+        let assistantMessageId: String
+    }
+
+    private let dashboardClient: any DashboardGatewayProtocol
+    private let apiClient: any APIGatewayProtocol
     private let keychain: KeychainStore
     private let persistence: WorkspacePersistence
 
     public init(
-        dashboardClient: HermesDashboardClient = HermesDashboardClient(),
-        apiClient: HermesAPIClient = HermesAPIClient(),
+        dashboardClient: any DashboardGatewayProtocol = HermesDashboardClient(),
+        apiClient: any APIGatewayProtocol = HermesAPIClient(),
         keychain: KeychainStore = .shared,
         persistence: WorkspacePersistence = WorkspacePersistence()
     ) {
@@ -70,8 +91,20 @@ public final class WorkspaceStore {
         messagesByScope[conversationScope(botId: bot.id, sessionId: bot.activeSessionId)] ?? []
     }
 
+    public func currentPagination(for bot: BotProfile) -> SessionPaginationState? {
+        paginationByScope[conversationScope(botId: bot.id, sessionId: bot.activeSessionId)]
+    }
+
     public func currentSessions(for bot: BotProfile) -> [SessionSummary] {
         sessionsByBot[bot.id] ?? []
+    }
+
+    public func queuedSends(for botId: String) -> [QueuedSendItem] {
+        queuedSendsByBot[botId] ?? []
+    }
+
+    public func historyVersion(accountId: String, sessionId: String) -> UInt64 {
+        historyGuard.currentVersion(accountId: accountId, sessionId: sessionId)
     }
 
     public func faceState(for bot: BotProfile) -> BotFaceState {
@@ -99,15 +132,22 @@ public final class WorkspaceStore {
         self.accounts = snapshot.accounts
         self.bots = snapshot.bots
         self.selectedBotId = snapshot.selectedBotId ?? snapshot.bots.first?.id
-        self.messagesByScope = snapshot.messagesByScope
         self.sessionsByBot = snapshot.sessionsByBot
+        self.messagesByScope = snapshot.messagesByScope
         self.preferences = snapshot.preferences
+
         for acc in accounts {
             loginVersions[acc.id] = 1
         }
-        // Refresh active sessions in the background for the selected bot
-        if let bot = selectedBot {
-            await refreshSessions(for: bot)
+
+        startWatchdogLoop()
+
+        // Silently sync signed-in Dashboard gateways in background
+        for acc in accounts where acc.authMode == .dashboard && acc.signedIn && !acc.authExpired {
+            let ver = currentLoginVersion(for: acc.id)
+            Task { [weak self] in
+                try? await self?.syncDashboardProfiles(accountId: acc.id, expectedVersion: ver)
+            }
         }
     }
 
@@ -117,24 +157,24 @@ public final class WorkspaceStore {
             accounts: accounts,
             bots: bots,
             selectedBotId: selectedBotId,
-            messagesByScope: sanitizeMessagesForPersistence(messagesByScope),
+            messagesByScope: trimMessagesForPersistence(messagesByScope),
             sessionsByBot: sessionsByBot,
             preferences: preferences
         )
-        saveTask = Task { [persistence] in
+        let storage = persistence
+        saveTask = Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
-            try? await persistence.save(snapshot)
+            try? await storage.save(snapshot)
         }
     }
 
-    private func sanitizeMessagesForPersistence(_ source: [String: [ChatMessage]]) -> [String: [ChatMessage]] {
+    private func trimMessagesForPersistence(_ input: [String: [ChatMessage]]) -> [String: [ChatMessage]] {
         var out: [String: [ChatMessage]] = [:]
-        for (scope, list) in source {
-            // Keep up to the most recent 120 messages per scope and strip raw base64 blobs
-            let trimmed = list.suffix(120).map { msg -> ChatMessage in
+        for (scope, msgs) in input {
+            let trimmed = msgs.suffix(120).map { msg -> ChatMessage in
                 var copy = msg
-                if copy.delivery == .streaming || copy.delivery == .sending {
+                if copy.delivery == .streaming || copy.delivery == .sending || copy.delivery == .queued {
                     copy.delivery = .interrupted
                 }
                 copy.attachments = copy.attachments.map { att in
@@ -166,6 +206,12 @@ public final class WorkspaceStore {
         loginVersions[accountId] == version && accounts.contains(where: { $0.id == accountId })
     }
 
+    // MARK: - Legacy Electron Non-Sensitive Metadata Import
+
+    public func discoverElectronGateways(from url: URL = ElectronMetadataImporter.defaultAccountsFileURL()) -> [ElectronImportedGateway] {
+        ElectronMetadataImporter.loadGateways(from: url)
+    }
+
     // MARK: - Gateway Connection (Dashboard & API Key)
 
     public func connectDashboard(
@@ -175,7 +221,13 @@ public final class WorkspaceStore {
         proxy: ProxyConfig = ProxyConfig()
     ) async throws {
         bannerError = nil
-        let result = try await dashboardClient.login(baseURL: baseURL, username: username, password: password, proxy: proxy)
+        let result = try await dashboardClient.login(
+            baseURL: baseURL,
+            username: username,
+            password: password,
+            profile: "",
+            proxy: proxy
+        )
 
         let existingIndex = accounts.firstIndex {
             $0.authMode == .dashboard && $0.baseURL == result.baseURL && $0.dashboardUser?.lowercased() == result.user.lowercased()
@@ -185,6 +237,8 @@ public final class WorkspaceStore {
         try keychain.saveDashboardCredential(result.credential, for: accountId)
         await dashboardClient.setAccess(result.access, for: accountId)
         let version = bumpLoginVersion(for: accountId)
+        historyGuard.resetAccount(accountId)
+        failQueuedSends(forAccount: accountId, reason: l10n.t("网关登录已更新，未发出的排队消息已取消", "Gateway login changed; queued messages were cancelled"))
 
         let hostName = URL(string: result.baseURL)?.host ?? result.baseURL
         let resolvedProxy = proxy.mode == .custom ? proxy : (existingIndex.map { accounts[$0].proxy } ?? proxy)
@@ -284,7 +338,6 @@ public final class WorkspaceStore {
         let existingById = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) })
         let fetchedIds = Set(fetched.map { $0.id })
 
-        // Remove stale bots for this account that disappeared on gateway
         bots.removeAll { $0.accountId == accountId && !fetchedIds.contains($0.id) }
 
         for var incoming in fetched {
@@ -308,17 +361,24 @@ public final class WorkspaceStore {
 
     public func deleteGateway(accountId: String) async {
         bumpLoginVersion(for: accountId)
+        historyGuard.resetAccount(accountId)
+        failQueuedSends(forAccount: accountId, reason: l10n.t("网关已移除，消息未发送", "Gateway removed; message not sent"))
+
         let affectedBotIds = bots.filter { $0.accountId == accountId }.map { $0.id }
         for botId in affectedBotIds {
             activeTasksByBot[botId]?.cancel()
             activeTasksByBot.removeValue(forKey: botId)
+            activeStreamContextByBot.removeValue(forKey: botId)
+            replyWatchdog.forget(botId: botId)
             streamingBotIds.remove(botId)
             liveToolsByBot.removeValue(forKey: botId)
             approvalsByBot.removeValue(forKey: botId)
             clarifiesByBot.removeValue(forKey: botId)
+            queuedSendsByBot.removeValue(forKey: botId)
             sessionsByBot.removeValue(forKey: botId)
             for key in messagesByScope.keys where key.hasPrefix("\(botId)::") {
                 messagesByScope.removeValue(forKey: key)
+                paginationByScope.removeValue(forKey: key)
             }
         }
         bots.removeAll { $0.accountId == accountId }
@@ -332,13 +392,12 @@ public final class WorkspaceStore {
     }
 
     public func handleSystemWake() async {
-        // Re-validate active dashboard connections after macOS sleep/unlock
         for acc in accounts where acc.authMode == .dashboard && acc.signedIn {
             try? await syncDashboardProfiles(accountId: acc.id)
         }
     }
 
-    // MARK: - Bot Selection, Customization & Sessions
+    // MARK: - Bot Selection, Customization & CREATE-1 Guard
 
     public func selectBot(_ botId: String) {
         selectedBotId = botId
@@ -356,6 +415,64 @@ public final class WorkspaceStore {
         scheduleSave()
     }
 
+    /// Unified CREATE-1 eligibility check shared by all entry points (toolbar, inspector, ⌘N, command palette).
+    public func sessionCreationBlockedReason(for botId: String) -> String? {
+        guard let bot = bots.first(where: { $0.id == botId }) else {
+            return l10n.t("请先选择可用的 Bot", "Please select an available Bot")
+        }
+        if creatingSessionBots.contains(botId) {
+            return l10n.t("正在新建会话…", "Creating a new session…")
+        }
+        if let acc = account(for: bot), (!acc.signedIn || acc.authExpired) {
+            return l10n.t("请先恢复连接", "Please reconnect the gateway first")
+        }
+        if let approvals = approvalsByBot[botId], !approvals.isEmpty {
+            return l10n.t("请先处理当前会话的待办事项", "Please resolve pending approvals first")
+        }
+        if let clarifies = clarifiesByBot[botId], !clarifies.isEmpty {
+            return l10n.t("请先处理当前会话的待办事项", "Please answer pending questions first")
+        }
+        if streamingBotIds.contains(botId) {
+            return l10n.t("请先等待或停止当前回复", "Wait for or stop the current reply first")
+        }
+        let currentMsgs = currentMessages(for: bot)
+        if currentMsgs.contains(where: { $0.role == .user && $0.delivery == .sending }) {
+            return l10n.t("请等待当前消息送达", "Please wait for the current message to deliver")
+        }
+        return nil
+    }
+
+    @discardableResult
+    public func createNewSession(for botId: String, title: String? = nil) -> Bool {
+        guard sessionCreationBlockedReason(for: botId) == nil,
+              let idx = bots.firstIndex(where: { $0.id == botId }) else {
+            return false
+        }
+        creatingSessionBots.insert(botId)
+        defer { creatingSessionBots.remove(botId) }
+
+        let draftId = "draft-\(UUID().uuidString.lowercased().prefix(8))"
+        let resolvedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = SessionSummary(
+            id: draftId,
+            title: (resolvedTitle?.isEmpty == false ? resolvedTitle! : l10n.t("新对话", "New Chat")),
+            model: bots[idx].model,
+            updatedAt: Date(),
+            isDraft: true
+        )
+        var list = sessionsByBot[botId] ?? []
+        list.insert(draft, at: 0)
+        sessionsByBot[botId] = list
+        bots[idx].activeSessionId = draftId
+        liveToolsByBot[botId] = []
+        approvalsByBot[botId] = []
+        clarifiesByBot[botId] = []
+        scheduleSave()
+        return true
+    }
+
+    // MARK: - Sessions: List, Select, Paginate, Rename, Rewind, Delete (HISTORY-1 guarded)
+
     public func refreshSessions(for bot: BotProfile) async {
         guard let acc = account(for: bot), acc.signedIn else { return }
         let version = currentLoginVersion(for: acc.id)
@@ -369,8 +486,12 @@ public final class WorkspaceStore {
                 list = try await apiClient.listSessions(baseURL: acc.baseURL, apiKey: key, proxy: acc.proxy)
             }
             guard isLoginCurrent(accountId: acc.id, version: version) else { return }
-            sessionsByBot[bot.id] = list
-            if bot.activeSessionId == nil, let first = list.first {
+            let filtered = list.filter { !historyGuard.isDeleted(accountId: acc.id, sessionId: $0.id) }
+            // Preserve active draft session if present
+            let existingDrafts = (sessionsByBot[bot.id] ?? []).filter(\.isDraft)
+            let draftIds = Set(existingDrafts.map(\.id))
+            sessionsByBot[bot.id] = existingDrafts + filtered.filter { !draftIds.contains($0.id) }
+            if bot.activeSessionId == nil, let first = sessionsByBot[bot.id]?.first {
                 await selectSession(botId: bot.id, sessionId: first.id)
             }
             scheduleSave()
@@ -382,64 +503,279 @@ public final class WorkspaceStore {
         }
     }
 
-    public func createNewSession(for botId: String) {
-        // CREATE-1 per-bot creation lock
-        guard !creatingSessionBots.contains(botId),
-              !streamingBotIds.contains(botId),
-              let idx = bots.firstIndex(where: { $0.id == botId }) else { return }
-        creatingSessionBots.insert(botId)
-        defer { creatingSessionBots.remove(botId) }
-
-        let draftId = "draft-\(UUID().uuidString.lowercased().prefix(8))"
-        let draft = SessionSummary(
-            id: draftId,
-            title: l10n.t("新对话", "New Chat"),
-            model: bots[idx].model,
-            updatedAt: Date(),
-            isDraft: true
-        )
-        var list = sessionsByBot[botId] ?? []
-        list.insert(draft, at: 0)
-        sessionsByBot[botId] = list
-        bots[idx].activeSessionId = draftId
-        liveToolsByBot[botId] = []
-        approvalsByBot[botId] = []
-        clarifiesByBot[botId] = []
-        scheduleSave()
-    }
-
     public func selectSession(botId: String, sessionId: String) async {
         guard let idx = bots.firstIndex(where: { $0.id == botId }) else { return }
         bots[idx].activeSessionId = sessionId
         let bot = bots[idx]
         scheduleSave()
 
+        await refreshSessionMessages(botId: botId, sessionId: sessionId, botOverride: bot)
+    }
+
+    /// Authoritative latest-page history fetch guarded by `HISTORY-1` (`HistoryReadToken`).
+    public func refreshSessionMessages(
+        botId: String,
+        sessionId: String,
+        limit: Int = 50,
+        botOverride: BotProfile? = nil
+    ) async {
         guard !sessionId.hasPrefix("draft-"),
+              let bot = botOverride ?? bots.first(where: { $0.id == botId }),
               let acc = account(for: bot),
               acc.authMode == .dashboard else { return }
+
         let version = currentLoginVersion(for: acc.id)
+        let token = historyGuard.beginRead(accountId: acc.id, loginVersion: version, sessionId: sessionId)
+
         do {
-            let remote = try await dashboardClient.getSessionMessages(
+            let page = try await dashboardClient.getSessionMessagesPage(
                 accountId: acc.id,
                 baseURL: acc.baseURL,
                 profile: bot.profileName,
                 sessionId: sessionId,
+                limit: limit,
+                offset: 0,
+                beforeCursor: nil,
                 proxy: acc.proxy
             )
-            guard isLoginCurrent(accountId: acc.id, version: version) else { return }
-            let scope = conversationScope(botId: botId, sessionId: sessionId)
-            messagesByScope[scope] = remote
-            scheduleSave()
+            commitHistoryPage(
+                page,
+                botId: botId,
+                token: token,
+                mode: .replaceLatest
+            )
         } catch let err as HermesError where err.isAuthExpired {
+            guard isLoginCurrent(accountId: acc.id, version: version) else { return }
             markAuthExpired(accountId: acc.id, message: err.message)
         } catch {
             // Keep existing locally cached messages if offline
         }
     }
 
+    /// Loads an older page of history (`beforeCursor` with automatic `offset` fallback) or an archive read,
+    /// fenced by `HISTORY-1` so stale archive reads can never overwrite a rewind or deleted session.
+    @discardableResult
+    public func loadEarlierMessages(
+        botId: String,
+        sessionId explicitSessionId: String? = nil,
+        limit: Int = 50,
+        forceArchiveRead: Bool = false
+    ) async -> Bool {
+        guard let bot = bots.first(where: { $0.id == botId }),
+              let sessionId = explicitSessionId ?? bot.activeSessionId,
+              !sessionId.hasPrefix("draft-"),
+              let acc = account(for: bot),
+              acc.authMode == .dashboard else { return false }
+
+        let scope = conversationScope(botId: botId, sessionId: sessionId)
+        let existingPagination = paginationByScope[scope]
+        if !forceArchiveRead {
+            guard existingPagination?.hasMore == true else { return false }
+            guard !loadingEarlierScopes.contains(scope) else { return false }
+        }
+
+        let version = currentLoginVersion(for: acc.id)
+        let token = historyGuard.beginRead(accountId: acc.id, loginVersion: version, sessionId: sessionId)
+        let currentCount = messagesByScope[scope]?.count ?? 0
+        let requestOffset = existingPagination?.nextOffset ?? currentCount
+        let requestCursor = existingPagination?.cursorFallback == true ? nil : existingPagination?.nextCursor
+
+        loadingEarlierScopes.insert(scope)
+        defer { loadingEarlierScopes.remove(scope) }
+
+        do {
+            let page = try await dashboardClient.getSessionMessagesPage(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: bot.profileName,
+                sessionId: sessionId,
+                limit: limit,
+                offset: requestOffset,
+                beforeCursor: requestCursor,
+                proxy: acc.proxy
+            )
+            return commitHistoryPage(
+                page,
+                botId: botId,
+                token: token,
+                mode: .prependOlder
+            )
+        } catch let err as HermesError where err.isAuthExpired {
+            guard isLoginCurrent(accountId: acc.id, version: version) else { return false }
+            markAuthExpired(accountId: acc.id, message: err.message)
+            return false
+        } catch {
+            return false
+        }
+    }
+
+    @discardableResult
+    private func commitHistoryPage(
+        _ page: SessionMessagesPage,
+        botId: String,
+        token: HistoryReadToken,
+        mode: HistoryMergeMode
+    ) -> Bool {
+        let accountExists = accounts.contains { $0.id == token.accountId }
+        guard historyGuard.canCommit(
+            token: token,
+            currentLoginVersion: currentLoginVersion(for: token.accountId),
+            accountExists: accountExists
+        ) else {
+            return false
+        }
+        guard bots.contains(where: { $0.id == botId && $0.accountId == token.accountId }) else {
+            return false
+        }
+
+        let scope = conversationScope(botId: botId, sessionId: token.sessionId)
+        let existing = messagesByScope[scope] ?? []
+        messagesByScope[scope] = SessionHistoryGuard.mergeMessages(
+            remote: page.messages,
+            existing: existing,
+            mode: mode
+        )
+        paginationByScope[scope] = page.pagination
+        scheduleSave()
+        return true
+    }
+
+    public func renameSession(botId: String, sessionId: String, newTitle: String) async throws {
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let bot = bots.first(where: { $0.id == botId }),
+              let acc = account(for: bot) else { return }
+
+        if sessionId.hasPrefix("draft-") || acc.authMode != .dashboard {
+            if let sIdx = sessionsByBot[botId]?.firstIndex(where: { $0.id == sessionId }) {
+                sessionsByBot[botId]?[sIdx].title = trimmed
+                scheduleSave()
+            }
+            return
+        }
+
+        let version = currentLoginVersion(for: acc.id)
+        try await dashboardClient.updateSession(
+            accountId: acc.id,
+            baseURL: acc.baseURL,
+            profile: bot.profileName,
+            sessionId: sessionId,
+            title: trimmed,
+            pinned: nil,
+            archived: nil,
+            proxy: acc.proxy
+        )
+        guard isLoginCurrent(accountId: acc.id, version: version),
+              !historyGuard.isDeleted(accountId: acc.id, sessionId: sessionId) else { return }
+        if let sIdx = sessionsByBot[botId]?.firstIndex(where: { $0.id == sessionId }) {
+            sessionsByBot[botId]?[sIdx].title = trimmed
+        }
+        scheduleSave()
+    }
+
+    /// Rewinds a Dashboard session to just before `targetMessageId` and enforces `HISTORY-1`:
+    /// bumps `historyVersion` immediately on confirmation so any slower in-flight archive read
+    /// is rejected, clears stale pagination/derived state for the target session only (leaving
+    /// any newly selected session untouched), and refreshes authoritative history.
+    @discardableResult
+    public func rewindSession(
+        botId: String,
+        targetMessageId: Int,
+        sessionId explicitSessionId: String? = nil
+    ) async -> Bool {
+        guard let bot = bots.first(where: { $0.id == botId }),
+              let sessionId = explicitSessionId ?? bot.activeSessionId,
+              !sessionId.hasPrefix("draft-"),
+              let acc = account(for: bot),
+              acc.authMode == .dashboard else {
+            bannerError = l10n.t("当前会话不支持服务端回退", "Server rewind is only available for persisted Dashboard sessions")
+            return false
+        }
+
+        let scope = conversationScope(botId: botId, sessionId: sessionId)
+        if streamingBotIds.contains(botId) && bot.activeSessionId == sessionId {
+            bannerError = l10n.t("当前会话仍在运行，请先停止当前回复后再回退", "Stop the active reply before rewinding")
+            return false
+        }
+        guard !rewindingScopes.contains(scope) else { return false }
+        rewindingScopes.insert(scope)
+        defer { rewindingScopes.remove(scope) }
+
+        let version = currentLoginVersion(for: acc.id)
+        do {
+            _ = try await dashboardClient.rewindSession(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: bot.profileName,
+                sessionId: sessionId,
+                targetMessageId: targetMessageId,
+                preserveCompactionHandoff: nil,
+                proxy: acc.proxy
+            )
+
+            // Guard against account relogin/deletion/session deletion while rewind was in flight
+            guard isLoginCurrent(accountId: acc.id, version: version),
+                  !historyGuard.isDeleted(accountId: acc.id, sessionId: sessionId) else {
+                return false
+            }
+
+            // HISTORY-1 fence: invalidate all older reads for this session immediately before cache cleanup & refresh
+            historyGuard.invalidateSession(accountId: acc.id, sessionId: sessionId)
+            paginationByScope.removeValue(forKey: scope)
+            cancelQueuedSends(forBot: botId, sessionId: sessionId)
+
+            // Prune local rows at or after targetMessageId optimistically so UI never flashes stale rows
+            if var existing = messagesByScope[scope] {
+                existing.removeAll { msg in
+                    if let rowId = msg.storedRowId { return rowId >= targetMessageId }
+                    return false
+                }
+                messagesByScope[scope] = existing
+            }
+
+            // Only clear live turn widgets if user is still viewing this exact session; never touch another session B
+            if bots.first(where: { $0.id == botId })?.activeSessionId == sessionId {
+                liveToolsByBot[botId] = []
+                approvalsByBot[botId] = []
+                clarifiesByBot[botId] = []
+            }
+
+            // Authoritative refresh under the bumped historyVersion
+            await refreshSessionMessages(botId: botId, sessionId: sessionId)
+            scheduleSave()
+            return true
+        } catch let err as HermesError {
+            if isLoginCurrent(accountId: acc.id, version: version) {
+                if err.isAuthExpired { markAuthExpired(accountId: acc.id, message: err.message) }
+                bannerError = err.message
+            }
+            return false
+        } catch {
+            if isLoginCurrent(accountId: acc.id, version: version) {
+                bannerError = HermesValidation.redactSecrets(error.localizedDescription)
+            }
+            return false
+        }
+    }
+
     public func deleteSession(botId: String, sessionId: String) async {
         guard let bot = bots.first(where: { $0.id == botId }),
               let acc = account(for: bot) else { return }
+
+        // HISTORY-1 tombstone: block any in-flight reads from resurrecting this session
+        historyGuard.markDeleted(accountId: acc.id, sessionId: sessionId)
+        cancelQueuedSends(forBot: botId, sessionId: sessionId)
+
+        let scope = conversationScope(botId: botId, sessionId: sessionId)
+        sessionsByBot[botId]?.removeAll { $0.id == sessionId }
+        messagesByScope.removeValue(forKey: scope)
+        paginationByScope.removeValue(forKey: scope)
+
+        if let idx = bots.firstIndex(where: { $0.id == botId }), bots[idx].activeSessionId == sessionId {
+            bots[idx].activeSessionId = sessionsByBot[botId]?.first?.id
+        }
+        scheduleSave()
+
         if !sessionId.hasPrefix("draft-"), acc.authMode == .dashboard {
             try? await dashboardClient.deleteSession(
                 accountId: acc.id,
@@ -449,66 +785,242 @@ public final class WorkspaceStore {
                 proxy: acc.proxy
             )
         }
-        sessionsByBot[botId]?.removeAll { $0.id == sessionId }
-        messagesByScope.removeValue(forKey: conversationScope(botId: botId, sessionId: sessionId))
-        if let idx = bots.firstIndex(where: { $0.id == botId }), bots[idx].activeSessionId == sessionId {
-            bots[idx].activeSessionId = sessionsByBot[botId]?.first?.id
-        }
-        scheduleSave()
     }
 
-    // MARK: - Sending, Streaming, Steering & Stopping
+    // MARK: - Sending, Queuing, Steer, Stop & Send, Retry
 
-    public func sendMessage(botId: String, rawText: String, attachments: [AttachmentItem] = []) {
+    public func sendMessage(
+        botId: String,
+        rawText: String,
+        attachments: [AttachmentItem] = [],
+        busyModeOverride: BusySendMode? = nil
+    ) {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty,
               let botIdx = bots.firstIndex(where: { $0.id == botId }),
               let acc = account(for: bots[botIdx]) else { return }
 
-        // If already streaming on Dashboard, treat quick follow-up as mid-turn Steer
+        let bot = bots[botIdx]
         if streamingBotIds.contains(botId) {
-            if acc.authMode == .dashboard, let sid = bots[botIdx].activeSessionId, !sid.hasPrefix("draft-") {
-                let bot = bots[botIdx]
-                let scope = conversationScope(botId: botId, sessionId: sid)
-                var msgs = messagesByScope[scope] ?? []
-                msgs.append(ChatMessage(role: .user, text: trimmed, delivery: .sent, isSteer: true))
-                messagesByScope[scope] = msgs
-                Task {
-                    try? await dashboardClient.steerMessage(
-                        accountId: acc.id,
-                        baseURL: acc.baseURL,
-                        profile: bot.profileName,
-                        sessionId: sid,
-                        text: trimmed,
-                        proxy: acc.proxy
-                    )
+            let effectiveMode = busyModeOverride ?? preferences.busySendMode
+            switch effectiveMode {
+            case .steer:
+                if acc.authMode == .dashboard,
+                   attachments.isEmpty,
+                   let sid = bot.activeSessionId, !sid.hasPrefix("draft-") {
+                    let scope = conversationScope(botId: botId, sessionId: sid)
+                    var msgs = messagesByScope[scope] ?? []
+                    msgs.append(ChatMessage(role: .user, text: trimmed, delivery: .sent, isSteer: true))
+                    messagesByScope[scope] = msgs
+                    Task {
+                        try? await dashboardClient.steerMessage(
+                            accountId: acc.id,
+                            baseURL: acc.baseURL,
+                            profile: bot.profileName,
+                            sessionId: sid,
+                            text: trimmed,
+                            proxy: acc.proxy
+                        )
+                    }
+                    scheduleSave()
+                    return
                 }
-                scheduleSave()
+                // Fall back to queue when Steer is unsupported (attachments / API key / draft)
+                enqueueSend(bot: bot, account: acc, text: trimmed, attachments: attachments)
+                return
+
+            case .queue:
+                enqueueSend(bot: bot, account: acc, text: trimmed, attachments: attachments)
+                return
+
+            case .stopAndSend:
+                stopAndSend(botId: botId, rawText: trimmed, attachments: attachments)
+                return
             }
-            return
         }
 
+        dispatchTurn(botId: botId, text: trimmed, attachments: attachments, existingUserMessageId: nil, targetSessionOverride: nil)
+    }
+
+    public func stopAndSend(botId: String, rawText: String, attachments: [AttachmentItem] = []) {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        if streamingBotIds.contains(botId) {
+            stopGeneration(botId: botId, drainQueue: false)
+        }
+        dispatchTurn(botId: botId, text: trimmed, attachments: attachments, existingUserMessageId: nil, targetSessionOverride: nil)
+    }
+
+    private func enqueueSend(bot: BotProfile, account: AccountRecord, text: String, attachments: [AttachmentItem]) {
+        let scope = conversationScope(botId: bot.id, sessionId: bot.activeSessionId)
+        let userMsgId = UUID().uuidString.lowercased()
+        let queuedMsg = ChatMessage(
+            id: userMsgId,
+            role: .user,
+            text: text,
+            delivery: .queued,
+            attachments: attachments
+        )
+        messagesByScope[scope, default: []].append(queuedMsg)
+        let item = QueuedSendItem(
+            botId: bot.id,
+            accountId: account.id,
+            sessionId: bot.activeSessionId,
+            userMessageId: userMsgId,
+            text: text,
+            attachments: attachments
+        )
+        queuedSendsByBot[bot.id, default: []].append(item)
+        scheduleSave()
+    }
+
+    public func cancelQueuedSend(botId: String, itemId: String) {
+        guard var list = queuedSendsByBot[botId],
+              let idx = list.firstIndex(where: { $0.id == itemId }) else { return }
+        let removed = list.remove(at: idx)
+        if list.isEmpty {
+            queuedSendsByBot.removeValue(forKey: botId)
+        } else {
+            queuedSendsByBot[botId] = list
+        }
+        let scope = conversationScope(botId: botId, sessionId: removed.sessionId)
+        messagesByScope[scope]?.removeAll { $0.id == removed.userMessageId && $0.delivery == .queued }
+        scheduleSave()
+    }
+
+    private func cancelQueuedSends(forBot botId: String, sessionId: String) {
+        guard var list = queuedSendsByBot[botId] else { return }
+        list.removeAll { $0.sessionId == sessionId }
+        if list.isEmpty {
+            queuedSendsByBot.removeValue(forKey: botId)
+        } else {
+            queuedSendsByBot[botId] = list
+        }
+    }
+
+    private func failQueuedSends(forAccount accountId: String, reason: String) {
+        for botId in Array(queuedSendsByBot.keys) {
+            guard var list = queuedSendsByBot[botId] else { continue }
+            let affected = list.filter { $0.accountId == accountId }
+            list.removeAll { $0.accountId == accountId }
+            if list.isEmpty {
+                queuedSendsByBot.removeValue(forKey: botId)
+            } else {
+                queuedSendsByBot[botId] = list
+            }
+            for item in affected {
+                let scope = conversationScope(botId: botId, sessionId: item.sessionId)
+                mutateMessage(scope: scope, messageId: item.userMessageId) { msg in
+                    msg.delivery = .failed
+                    msg.errorDetail = reason
+                }
+            }
+        }
+    }
+
+    /// Retries a failed or stalled message while preserving its original text and attachments.
+    @discardableResult
+    public func retryMessage(botId: String, messageId: String) -> Bool {
+        guard let bot = bots.first(where: { $0.id == botId }),
+              let acc = account(for: bot) else { return false }
+        let scope = conversationScope(botId: botId, sessionId: bot.activeSessionId)
+        guard var list = messagesByScope[scope],
+              let idx = list.firstIndex(where: { $0.id == messageId }) else { return false }
+
+        let target = list[idx]
+        let retryUserMsg: ChatMessage
+        if target.role == .user, (target.delivery == .failed || target.delivery == .noReply) {
+            retryUserMsg = target
+            // Remove trailing failed assistant placeholder immediately following this user message if present
+            if idx + 1 < list.count, list[idx + 1].role == .assistant,
+               (list[idx + 1].delivery == .failed || list[idx + 1].delivery == .noReply) {
+                list.remove(at: idx + 1)
+            }
+            list[idx].delivery = streamingBotIds.contains(botId) ? .queued : .sending
+            list[idx].errorDetail = nil
+            messagesByScope[scope] = list
+        } else if target.role == .assistant,
+                  (target.delivery == .failed || target.delivery == .noReply),
+                  idx > 0, list[idx - 1].role == .user {
+            retryUserMsg = list[idx - 1]
+            list.remove(at: idx)
+            list[idx - 1].delivery = streamingBotIds.contains(botId) ? .queued : .sending
+            list[idx - 1].errorDetail = nil
+            messagesByScope[scope] = list
+        } else {
+            return false
+        }
+
+        bannerError = nil
+        if streamingBotIds.contains(botId) {
+            let item = QueuedSendItem(
+                botId: botId,
+                accountId: acc.id,
+                sessionId: bot.activeSessionId,
+                userMessageId: retryUserMsg.id,
+                text: retryUserMsg.text,
+                attachments: retryUserMsg.attachments
+            )
+            queuedSendsByBot[botId, default: []].append(item)
+            scheduleSave()
+            return true
+        }
+
+        dispatchTurn(
+            botId: botId,
+            text: retryUserMsg.text,
+            attachments: retryUserMsg.attachments,
+            existingUserMessageId: retryUserMsg.id,
+            targetSessionOverride: bot.activeSessionId
+        )
+        return true
+    }
+
+    private func dispatchTurn(
+        botId: String,
+        text: String,
+        attachments: [AttachmentItem],
+        existingUserMessageId: String?,
+        targetSessionOverride: String?
+    ) {
+        guard let botIdx = bots.firstIndex(where: { $0.id == botId }),
+              let acc = account(for: bots[botIdx]) else { return }
+
         let bot = bots[botIdx]
-        let initialSessionId = bot.activeSessionId
+        let initialSessionId = targetSessionOverride ?? bot.activeSessionId
         let initialScope = conversationScope(botId: botId, sessionId: initialSessionId)
         let loginVersion = currentLoginVersion(for: acc.id)
 
-        let userMsg = ChatMessage(role: .user, text: trimmed, delivery: .sent, attachments: attachments)
+        let userMsgId = existingUserMessageId ?? UUID().uuidString.lowercased()
         let assistantMsgId = UUID().uuidString.lowercased()
         let assistantPlaceholder = ChatMessage(id: assistantMsgId, role: .assistant, text: "", delivery: .streaming)
 
         var historySnapshot = messagesByScope[initialScope] ?? []
-        let priorHistoryForAPI = historySnapshot
-        historySnapshot.append(userMsg)
+        let priorHistoryForAPI = historySnapshot.filter { $0.id != userMsgId }
+        if let uIdx = historySnapshot.firstIndex(where: { $0.id == userMsgId }) {
+            historySnapshot[uIdx].delivery = .sent
+            historySnapshot[uIdx].errorDetail = nil
+        } else {
+            historySnapshot.append(ChatMessage(id: userMsgId, role: .user, text: text, delivery: .sent, attachments: attachments))
+        }
         historySnapshot.append(assistantPlaceholder)
         messagesByScope[initialScope] = historySnapshot
 
-        bots[botIdx].lastPreview = trimmed.isEmpty ? "[\(attachments.count) 个附件]" : trimmed
+        bots[botIdx].lastPreview = text.isEmpty ? "[\(attachments.count) 个附件]" : text
         bots[botIdx].lastActivityAt = Date()
         streamingBotIds.insert(botId)
+        replyWatchdog.touch(botId: botId)
         activityTextByBot[botId] = l10n.t("思考中…", "Thinking…")
         liveToolsByBot[botId] = []
         bannerError = nil
+        activeStreamContextByBot[botId] = ActiveTurnContext(
+            accountId: acc.id,
+            loginVersion: loginVersion,
+            sessionId: initialSessionId,
+            scope: initialScope,
+            userMessageId: userMsgId,
+            assistantMessageId: assistantMsgId
+        )
         scheduleSave()
 
         let task = Task { [weak self] in
@@ -519,6 +1031,7 @@ public final class WorkspaceStore {
             let handleEvent: @Sendable (GatewayStreamEvent) -> Void = { [weak self] event in
                 Task { @MainActor in
                     guard let self, self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
+                    self.replyWatchdog.touch(botId: botId)
                     switch event {
                     case .sessionResolved(let resolvedId):
                         if resolvedId != currentSessionId {
@@ -530,36 +1043,47 @@ public final class WorkspaceStore {
                             if let bIdx = self.bots.firstIndex(where: { $0.id == botId }) {
                                 self.bots[bIdx].activeSessionId = resolvedId
                             }
-                            // Replace draft entry with resolved session
                             if let oldId = currentSessionId, oldId.hasPrefix("draft-") {
                                 self.sessionsByBot[botId]?.removeAll { $0.id == oldId }
                             }
                             if !(self.sessionsByBot[botId]?.contains(where: { $0.id == resolvedId }) ?? false) {
-                                let title = String(trimmed.prefix(36))
+                                let title = String(text.prefix(36))
                                 self.sessionsByBot[botId, default: []].insert(
                                     SessionSummary(id: resolvedId, title: title.isEmpty ? "Bot Chat" : title, model: bot.model, updatedAt: Date()),
                                     at: 0
                                 )
                             }
+                            // Re-scope any queued follow-ups created while on the draft session
+                            if var queued = self.queuedSendsByBot[botId] {
+                                for i in queued.indices where queued[i].sessionId == currentSessionId {
+                                    queued[i].sessionId = resolvedId
+                                }
+                                self.queuedSendsByBot[botId] = queued
+                            }
                             currentSessionId = resolvedId
                             currentScope = newScope
+                            if var ctx = self.activeStreamContextByBot[botId] {
+                                ctx.sessionId = resolvedId
+                                ctx.scope = newScope
+                                self.activeStreamContextByBot[botId] = ctx
+                            }
                         }
                     case .runStarted(let runId):
                         self.activeRunIdByBot[botId] = runId
                     case .textDelta(let chunk):
                         self.activityTextByBot[botId] = self.l10n.t("回复中…", "Responding…")
-                        self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
+                        self.mutateMessage(scope: currentScope, messageId: assistantMsgId) { msg in
                             msg.text += chunk
                             msg.delivery = .streaming
                         }
                     case .textReplace(let full):
-                        self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
+                        self.mutateMessage(scope: currentScope, messageId: assistantMsgId) { msg in
                             msg.text = full
                             msg.delivery = .streaming
                         }
                     case .reasoningDelta(let chunk):
                         self.activityTextByBot[botId] = self.l10n.t("推理中…", "Reasoning…")
-                        self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
+                        self.mutateMessage(scope: currentScope, messageId: assistantMsgId) { msg in
                             msg.reasoning = (msg.reasoning ?? "") + chunk
                         }
                     case .toolUpdate(let tool):
@@ -571,16 +1095,16 @@ public final class WorkspaceStore {
                             list.append(tool)
                         }
                         self.liveToolsByBot[botId] = list
-                        self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
+                        self.mutateMessage(scope: currentScope, messageId: assistantMsgId) { msg in
                             if let idx = msg.tools.firstIndex(where: { $0.id == tool.id }) {
                                 msg.tools[idx] = tool
                             } else {
                                 msg.tools.append(tool)
                             }
                         }
-                    case .activity(_, let text):
-                        if let text, !text.isEmpty {
-                            self.activityTextByBot[botId] = text
+                    case .activity(_, let statusText):
+                        if let statusText, !statusText.isEmpty {
+                            self.activityTextByBot[botId] = statusText
                         }
                     case .approvalRequired(let req):
                         var list = self.approvalsByBot[botId] ?? []
@@ -606,7 +1130,7 @@ public final class WorkspaceStore {
                             self.sessionsByBot[botId]?[sIdx].title = title
                         }
                     case .completed(let finalText):
-                        self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
+                        self.mutateMessage(scope: currentScope, messageId: assistantMsgId) { msg in
                             if let finalText, !finalText.isEmpty, msg.text.isEmpty {
                                 msg.text = finalText
                             }
@@ -622,7 +1146,7 @@ public final class WorkspaceStore {
                         }
                         self.finishTurn(botId: botId)
                     case .failed(let message):
-                        self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
+                        self.mutateMessage(scope: currentScope, messageId: assistantMsgId) { msg in
                             msg.delivery = .failed
                             msg.errorDetail = message
                         }
@@ -640,7 +1164,7 @@ public final class WorkspaceStore {
                         baseURL: acc.baseURL,
                         profile: bot.profileName,
                         sessionId: initialSessionId,
-                        text: trimmed,
+                        text: text,
                         attachments: attachments,
                         proxy: acc.proxy,
                         onEvent: handleEvent
@@ -653,40 +1177,49 @@ public final class WorkspaceStore {
                         sessionId: initialSessionId,
                         model: bot.model ?? acc.model ?? "hermes-agent",
                         history: priorHistoryForAPI,
-                        userText: trimmed,
+                        userText: text,
                         attachments: attachments,
                         proxy: acc.proxy,
                         onEvent: handleEvent
                     )
                 }
                 guard self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
-                if !Task.isCancelled {
-                    self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
+                // Yield one tick so any queued MainActor event callbacks settle before closing out the turn.
+                await Task.yield()
+                if !Task.isCancelled && self.streamingBotIds.contains(botId) {
+                    let finalScope = self.activeStreamContextByBot[botId]?.scope ?? currentScope
+                    self.mutateMessage(scope: finalScope, messageId: assistantMsgId) { msg in
                         if msg.delivery == .streaming { msg.delivery = .sent }
                     }
                     self.finishTurn(botId: botId)
                 }
             } catch is CancellationError {
                 guard self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
-                self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
+                let finalScope = self.activeStreamContextByBot[botId]?.scope ?? currentScope
+                self.mutateMessage(scope: finalScope, messageId: assistantMsgId) { msg in
                     if msg.delivery == .streaming { msg.delivery = .interrupted }
                 }
-                self.finishTurn(botId: botId)
+                if self.streamingBotIds.contains(botId) {
+                    self.finishTurn(botId: botId, drainQueue: false)
+                }
             } catch let err as HermesError {
                 guard self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
                 if err.isAuthExpired {
                     self.markAuthExpired(accountId: acc.id, message: err.message)
+                    self.failQueuedSends(forAccount: acc.id, reason: err.message)
                 }
-                self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
+                let finalScope = self.activeStreamContextByBot[botId]?.scope ?? currentScope
+                self.mutateMessage(scope: finalScope, messageId: assistantMsgId) { msg in
                     msg.delivery = .failed
                     msg.errorDetail = err.message
                 }
                 self.bannerError = err.message
-                self.finishTurn(botId: botId)
+                self.finishTurn(botId: botId, drainQueue: !err.isAuthExpired)
             } catch {
                 guard self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
                 let detail = HermesValidation.redactSecrets(error.localizedDescription)
-                self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
+                let finalScope = self.activeStreamContextByBot[botId]?.scope ?? currentScope
+                self.mutateMessage(scope: finalScope, messageId: assistantMsgId) { msg in
                     msg.delivery = .failed
                     msg.errorDetail = detail
                 }
@@ -697,12 +1230,17 @@ public final class WorkspaceStore {
         activeTasksByBot[botId] = task
     }
 
-    public func stopGeneration(botId: String) {
+    public func stopGeneration(botId: String, drainQueue: Bool = true) {
+        if let ctx = activeStreamContextByBot[botId] {
+            mutateMessage(scope: ctx.scope, messageId: ctx.assistantMessageId) { msg in
+                if msg.delivery == .streaming { msg.delivery = .interrupted }
+            }
+        }
         activeTasksByBot[botId]?.cancel()
         activeTasksByBot.removeValue(forKey: botId)
         guard let bot = bots.first(where: { $0.id == botId }),
               let acc = account(for: bot) else {
-            finishTurn(botId: botId)
+            finishTurn(botId: botId, drainQueue: drainQueue)
             return
         }
         let runId = activeRunIdByBot[botId]
@@ -719,7 +1257,58 @@ public final class WorkspaceStore {
                 }
             }
         }
-        finishTurn(botId: botId)
+        finishTurn(botId: botId, drainQueue: drainQueue)
+    }
+
+    // MARK: - Reply Watchdog
+
+    private func startWatchdogLoop() {
+        watchdogTask?.cancel()
+        watchdogTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                guard !Task.isCancelled, let self else { break }
+                self.checkWatchdog(now: Date())
+            }
+        }
+    }
+
+    /// Evaluates stalled streaming bots at `now`. Exposed for deterministic unit tests.
+    @discardableResult
+    public func checkWatchdog(now: Date = Date()) -> [String] {
+        // Bots waiting for explicit user approval or clarify are excluded from silence timeout
+        let eligible = streamingBotIds.filter { botId in
+            let hasApprovals = !(approvalsByBot[botId]?.isEmpty ?? true)
+            let hasClarifies = !(clarifiesByBot[botId]?.isEmpty ?? true)
+            return !hasApprovals && !hasClarifies
+        }
+        let stalled = replyWatchdog.stalledBotIds(
+            streamingBotIds: eligible,
+            isBusy: { botId in
+                (self.liveToolsByBot[botId] ?? []).contains(where: { $0.status == .running })
+            },
+            now: now
+        )
+        for botId in stalled {
+            let notice = l10n.t(ReplyWatchdog.stalledMessageZh, ReplyWatchdog.stalledMessageEn)
+            if let ctx = activeStreamContextByBot[botId] {
+                mutateMessage(scope: ctx.scope, messageId: ctx.assistantMessageId) { msg in
+                    if msg.delivery == .streaming {
+                        msg.delivery = .noReply
+                        msg.errorDetail = notice
+                    }
+                }
+                mutateMessage(scope: ctx.scope, messageId: ctx.userMessageId) { msg in
+                    msg.delivery = .noReply
+                    msg.errorDetail = notice
+                }
+            }
+            activeTasksByBot[botId]?.cancel()
+            activeTasksByBot.removeValue(forKey: botId)
+            bannerError = notice
+            finishTurn(botId: botId, drainQueue: false)
+        }
+        return stalled
     }
 
     // MARK: - Approval & Clarify Responses
@@ -728,6 +1317,7 @@ public final class WorkspaceStore {
         guard let bot = bots.first(where: { $0.id == botId }),
               let acc = account(for: bot) else { return }
         approvalsByBot[botId]?.removeAll { $0.id == approval.id }
+        replyWatchdog.touch(botId: botId)
         do {
             switch acc.authMode {
             case .dashboard:
@@ -763,6 +1353,7 @@ public final class WorkspaceStore {
               let acc = account(for: bot),
               acc.authMode == .dashboard else { return }
         clarifiesByBot[botId]?.removeAll { $0.id == clarify.id }
+        replyWatchdog.touch(botId: botId)
         do {
             try await dashboardClient.decideClarify(
                 accountId: acc.id,
@@ -780,19 +1371,61 @@ public final class WorkspaceStore {
 
     // MARK: - Internal State Mutations
 
-    private func mutateAssistantMessage(scope: String, messageId: String, mutate: (inout ChatMessage) -> Void) {
+    private func mutateMessage(scope: String, messageId: String, mutate: (inout ChatMessage) -> Void) {
         guard var list = messagesByScope[scope],
               let idx = list.firstIndex(where: { $0.id == messageId }) else { return }
         mutate(&list[idx])
         messagesByScope[scope] = list
     }
 
-    private func finishTurn(botId: String) {
+    private func finishTurn(botId: String, drainQueue: Bool = true) {
         streamingBotIds.remove(botId)
+        replyWatchdog.forget(botId: botId)
         activityTextByBot.removeValue(forKey: botId)
         activeTasksByBot.removeValue(forKey: botId)
         activeRunIdByBot.removeValue(forKey: botId)
+        activeStreamContextByBot.removeValue(forKey: botId)
         scheduleSave()
+
+        if drainQueue {
+            drainNextQueuedSend(for: botId)
+        }
+    }
+
+    private func drainNextQueuedSend(for botId: String) {
+        guard !streamingBotIds.contains(botId),
+              var queue = queuedSendsByBot[botId],
+              !queue.isEmpty else { return }
+
+        while !queue.isEmpty {
+            let next = queue.removeFirst()
+            if queue.isEmpty {
+                queuedSendsByBot.removeValue(forKey: botId)
+            } else {
+                queuedSendsByBot[botId] = queue
+            }
+            guard let bot = bots.first(where: { $0.id == botId && $0.accountId == next.accountId }),
+                  let acc = account(for: bot),
+                  acc.signedIn, !acc.authExpired else {
+                let scope = conversationScope(botId: botId, sessionId: next.sessionId)
+                mutateMessage(scope: scope, messageId: next.userMessageId) { msg in
+                    msg.delivery = .failed
+                    msg.errorDetail = l10n.t("网关未连接，消息未发送，请重连后重试", "Gateway disconnected; message not sent")
+                }
+                continue
+            }
+            if let sid = next.sessionId, historyGuard.isDeleted(accountId: acc.id, sessionId: sid) {
+                continue
+            }
+            dispatchTurn(
+                botId: botId,
+                text: next.text,
+                attachments: next.attachments,
+                existingUserMessageId: next.userMessageId,
+                targetSessionOverride: next.sessionId
+            )
+            return
+        }
     }
 
     private func markAuthExpired(accountId: String, message: String) {

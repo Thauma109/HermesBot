@@ -19,25 +19,50 @@ public enum BubbleStylePreset: String, Codable, CaseIterable, Sendable, Identifi
     public var id: String { rawValue }
 }
 
+public enum BusySendMode: String, Codable, CaseIterable, Sendable, Identifiable {
+    case steer
+    case queue
+    case stopAndSend = "stop_and_send"
+
+    public var id: String { rawValue }
+}
+
 public struct AppPreferences: Codable, Equatable, Sendable {
     public var language: AppLanguage
     public var bubbleStyle: BubbleStylePreset
     public var smoothStreaming: Bool
     public var sendOnEnter: Bool
     public var showToolProgressInInspector: Bool
+    public var busySendMode: BusySendMode
 
     public init(
         language: AppLanguage = .system,
         bubbleStyle: BubbleStylePreset = .classic,
         smoothStreaming: Bool = true,
         sendOnEnter: Bool = true,
-        showToolProgressInInspector: Bool = true
+        showToolProgressInInspector: Bool = true,
+        busySendMode: BusySendMode = .queue
     ) {
         self.language = language
         self.bubbleStyle = bubbleStyle
         self.smoothStreaming = smoothStreaming
         self.sendOnEnter = sendOnEnter
         self.showToolProgressInInspector = showToolProgressInInspector
+        self.busySendMode = busySendMode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case language, bubbleStyle, smoothStreaming, sendOnEnter, showToolProgressInInspector, busySendMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
+        self.bubbleStyle = try c.decodeIfPresent(BubbleStylePreset.self, forKey: .bubbleStyle) ?? .classic
+        self.smoothStreaming = try c.decodeIfPresent(Bool.self, forKey: .smoothStreaming) ?? true
+        self.sendOnEnter = try c.decodeIfPresent(Bool.self, forKey: .sendOnEnter) ?? true
+        self.showToolProgressInInspector = try c.decodeIfPresent(Bool.self, forKey: .showToolProgressInInspector) ?? true
+        self.busySendMode = try c.decodeIfPresent(BusySendMode.self, forKey: .busySendMode) ?? .queue
     }
 }
 
@@ -218,7 +243,10 @@ public struct SessionSummary: Identifiable, Codable, Equatable, Sendable {
     public var updatedAt: Date
     public var messageCount: Int?
     public var pinned: Bool
+    public var archived: Bool
     public var isDraft: Bool
+    public var rootId: String?
+    public var source: String?
 
     public init(
         id: String,
@@ -227,7 +255,10 @@ public struct SessionSummary: Identifiable, Codable, Equatable, Sendable {
         updatedAt: Date = Date(),
         messageCount: Int? = nil,
         pinned: Bool = false,
-        isDraft: Bool = false
+        archived: Bool = false,
+        isDraft: Bool = false,
+        rootId: String? = nil,
+        source: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -235,7 +266,28 @@ public struct SessionSummary: Identifiable, Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.messageCount = messageCount
         self.pinned = pinned
+        self.archived = archived
         self.isDraft = isDraft
+        self.rootId = rootId
+        self.source = source
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, model, updatedAt, messageCount, pinned, archived, isDraft, rootId, source
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.model = try c.decodeIfPresent(String.self, forKey: .model)
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        self.messageCount = try c.decodeIfPresent(Int.self, forKey: .messageCount)
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        self.isDraft = try c.decodeIfPresent(Bool.self, forKey: .isDraft) ?? false
+        self.rootId = try c.decodeIfPresent(String.self, forKey: .rootId)
+        self.source = try c.decodeIfPresent(String.self, forKey: .source)
     }
 }
 
@@ -252,6 +304,7 @@ public enum DeliveryState: String, Codable, Sendable {
     case streaming
     case failed
     case interrupted
+    case noReply = "no-reply"
 }
 
 public struct AttachmentItem: Identifiable, Codable, Equatable, Sendable {
@@ -308,6 +361,7 @@ public struct ToolCallView: Identifiable, Codable, Equatable, Sendable {
 
 public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     public var id: String
+    public var storedRowId: Int?
     public var role: MessageRole
     public var text: String
     public var reasoning: String?
@@ -320,6 +374,7 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
 
     public init(
         id: String = UUID().uuidString.lowercased(),
+        storedRowId: Int? = nil,
         role: MessageRole,
         text: String,
         reasoning: String? = nil,
@@ -331,6 +386,7 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         isSteer: Bool = false
     ) {
         self.id = id
+        self.storedRowId = storedRowId ?? Self.parseStoredRowId(from: id)
         self.role = role
         self.text = text
         self.reasoning = reasoning
@@ -340,6 +396,171 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         self.tools = tools
         self.errorDetail = errorDetail
         self.isSteer = isSteer
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, storedRowId, role, text, reasoning, createdAt, delivery, attachments, tools, errorDetail, isSteer
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        self.id = id
+        self.storedRowId = try c.decodeIfPresent(Int.self, forKey: .storedRowId) ?? Self.parseStoredRowId(from: id)
+        self.role = try c.decode(MessageRole.self, forKey: .role)
+        self.text = try c.decode(String.self, forKey: .text)
+        self.reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning)
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.delivery = try c.decodeIfPresent(DeliveryState.self, forKey: .delivery) ?? .sent
+        self.attachments = try c.decodeIfPresent([AttachmentItem].self, forKey: .attachments) ?? []
+        self.tools = try c.decodeIfPresent([ToolCallView].self, forKey: .tools) ?? []
+        self.errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail)
+        self.isSteer = try c.decodeIfPresent(Bool.self, forKey: .isSteer) ?? false
+    }
+
+    public static func parseStoredRowId(from id: String) -> Int? {
+        if let direct = Int(id), direct > 0 { return direct }
+        if id.hasPrefix("msg-"), let parsed = Int(id.dropFirst(4)), parsed > 0 { return parsed }
+        if id.hasPrefix("hermes-row-"), let parsed = Int(id.dropFirst(11)), parsed > 0 { return parsed }
+        return nil
+    }
+}
+
+// MARK: - Pagination, Rewind, Send Queue & Migration Metadata
+
+public struct SessionPaginationState: Equatable, Sendable {
+    public var nextOffset: Int?
+    public var nextCursor: String?
+    public var hasMore: Bool
+    public var cursorFallback: Bool
+
+    public init(
+        nextOffset: Int? = nil,
+        nextCursor: String? = nil,
+        hasMore: Bool = false,
+        cursorFallback: Bool = false
+    ) {
+        self.nextOffset = nextOffset
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+        self.cursorFallback = cursorFallback
+    }
+}
+
+public struct SessionMessagesPage: Equatable, Sendable {
+    public var messages: [ChatMessage]
+    public var pagination: SessionPaginationState
+
+    public init(messages: [ChatMessage], pagination: SessionPaginationState = SessionPaginationState()) {
+        self.messages = messages
+        self.pagination = pagination
+    }
+}
+
+public struct SessionMutationFence: Equatable, Sendable {
+    public var exists: Bool
+    public var expectedRevision: Int
+    public var expectedGeneration: Int
+
+    public init(exists: Bool, expectedRevision: Int = 0, expectedGeneration: Int = 0) {
+        self.exists = exists
+        self.expectedRevision = expectedRevision
+        self.expectedGeneration = expectedGeneration
+    }
+}
+
+public struct RewindSessionResult: Equatable, Sendable {
+    public var sessionId: String
+    public var rewoundCount: Int
+    public var targetMessageId: Int
+    public var targetText: String?
+    public var revision: Int?
+    public var executionGeneration: Int?
+    public var newHeadId: Int?
+
+    public init(
+        sessionId: String,
+        rewoundCount: Int,
+        targetMessageId: Int,
+        targetText: String? = nil,
+        revision: Int? = nil,
+        executionGeneration: Int? = nil,
+        newHeadId: Int? = nil
+    ) {
+        self.sessionId = sessionId
+        self.rewoundCount = rewoundCount
+        self.targetMessageId = targetMessageId
+        self.targetText = targetText
+        self.revision = revision
+        self.executionGeneration = executionGeneration
+        self.newHeadId = newHeadId
+    }
+}
+
+public struct QueuedSendItem: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var botId: String
+    public var accountId: String
+    public var sessionId: String?
+    public var userMessageId: String
+    public var text: String
+    public var attachments: [AttachmentItem]
+    public var createdAt: Date
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        botId: String,
+        accountId: String,
+        sessionId: String?,
+        userMessageId: String,
+        text: String,
+        attachments: [AttachmentItem] = [],
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.botId = botId
+        self.accountId = accountId
+        self.sessionId = sessionId
+        self.userMessageId = userMessageId
+        self.text = text
+        self.attachments = attachments
+        self.createdAt = createdAt
+    }
+}
+
+/// Non-sensitive metadata imported from legacy Electron `hermes-accounts.json`
+/// strictly for pre-filling the gateway connection sheet. Never carries encrypted secrets.
+public struct ElectronImportedGateway: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var authMode: AuthMode
+    public var baseURL: String
+    public var displayName: String
+    public var dashboardUser: String?
+    public var dashboardProfile: String?
+    public var model: String?
+    public var modelProvider: String?
+    public var updatedAt: Date?
+
+    public init(
+        id: String,
+        authMode: AuthMode,
+        baseURL: String,
+        displayName: String,
+        dashboardUser: String? = nil,
+        dashboardProfile: String? = nil,
+        model: String? = nil,
+        modelProvider: String? = nil,
+        updatedAt: Date? = nil
+    ) {
+        self.id = id
+        self.authMode = authMode
+        self.baseURL = baseURL
+        self.displayName = displayName
+        self.dashboardUser = dashboardUser
+        self.dashboardProfile = dashboardProfile
+        self.model = model
+        self.modelProvider = modelProvider
+        self.updatedAt = updatedAt
     }
 }
 

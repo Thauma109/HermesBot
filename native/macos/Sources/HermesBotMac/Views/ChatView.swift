@@ -13,10 +13,21 @@ public struct ChatView: View {
     @State private var pendingAttachments: [AttachmentItem] = []
 
     private var messages: [ChatMessage] { store.currentMessages(for: bot) }
+    private var pagination: SessionPaginationState? { store.currentPagination(for: bot) }
+    private var queuedSends: [QueuedSendItem] { store.queuedSends(for: bot.id) }
     private var isStreaming: Bool { store.streamingBotIds.contains(bot.id) }
+    private var isLoadingEarlier: Bool {
+        store.loadingEarlierScopes.contains(store.conversationScope(botId: bot.id, sessionId: bot.activeSessionId))
+    }
     private var pendingApprovals: [ApprovalRequest] { store.approvalsByBot[bot.id] ?? [] }
     private var pendingClarifies: [ClarifyRequest] { store.clarifiesByBot[bot.id] ?? [] }
     private var account: AccountRecord? { store.account(for: bot) }
+    private var canRewindMessages: Bool {
+        account?.authMode == .dashboard
+            && !isStreaming
+            && bot.activeSessionId != nil
+            && !(bot.activeSessionId?.hasPrefix("draft-") ?? true)
+    }
 
     public var body: some View {
         let l = store.l10n
@@ -51,14 +62,50 @@ public struct ChatView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 14) {
+                            if pagination?.hasMore == true {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        Task { await store.loadEarlierMessages(botId: bot.id) }
+                                    } label: {
+                                        if isLoadingEarlier {
+                                            HStack(spacing: 6) {
+                                                ProgressView().controlSize(.mini)
+                                                Text(l.t("正在加载更早历史…", "Loading earlier messages…"))
+                                            }
+                                        } else {
+                                            Label(l.t("加载更早历史", "Load Earlier Messages"), systemImage: "clock.arrow.circlepath")
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(isLoadingEarlier)
+                                    Spacer()
+                                }
+                                .padding(.bottom, 4)
+                            }
+
                             ForEach(messages) { message in
+                                let rewindRowId: Int? = {
+                                    guard canRewindMessages,
+                                          case .ready(let rowId, _) = HermesRewindHelper.targetRow(for: message) else {
+                                        return nil
+                                    }
+                                    return rowId
+                                }()
                                 MessageRowView(
                                     message: message,
                                     bot: bot,
                                     bubbleStyle: store.preferences.bubbleStyle,
                                     smoothStreaming: store.preferences.smoothStreaming,
                                     activityText: message.delivery == .streaming ? store.activityTextByBot[bot.id] : nil,
-                                    l10n: l
+                                    l10n: l,
+                                    onRetry: (message.delivery == .failed || message.delivery == .noReply)
+                                        ? { _ = store.retryMessage(botId: bot.id, messageId: message.id) }
+                                        : nil,
+                                    onRewind: rewindRowId.map { rowId in
+                                        { Task { await store.rewindSession(botId: bot.id, targetMessageId: rowId) } }
+                                    }
                                 )
                                 .id(message.id)
                             }
@@ -144,8 +191,8 @@ public struct ChatView: View {
                 } label: {
                     Label(l.t("新建对话", "New Chat"), systemImage: "square.and.pencil")
                 }
-                .disabled(isStreaming)
-                .help(l.t("新建对话 (⌘N)", "New Chat (⌘N)"))
+                .disabled(store.sessionCreationBlockedReason(for: bot.id) != nil)
+                .help(store.sessionCreationBlockedReason(for: bot.id) ?? l.t("新建对话 (⌘N)", "New Chat (⌘N)"))
 
                 Button {
                     inspectorPresented.toggle()
@@ -202,6 +249,67 @@ public struct ChatView: View {
     @ViewBuilder
     private func composerArea(l: L10n) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !queuedSends.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "text.badge.plus")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text(l.t("待发送队列 (\(queuedSends.count))", "Queued (\(queuedSends.count))"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    ForEach(queuedSends) { item in
+                        HStack(spacing: 6) {
+                            Text(item.text.isEmpty ? "[\(item.attachments.count) 附件]" : item.text)
+                                .font(.system(size: 11.5))
+                                .lineLimit(1)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Button {
+                                store.cancelQueuedSend(botId: bot.id, itemId: item.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(l.t("取消排队", "Remove from queue"))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.05))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+            }
+
+            if isStreaming {
+                HStack(spacing: 8) {
+                    Text(l.t("回复中发送方式", "While replying"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Picker("", selection: Binding(
+                        get: { store.preferences.busySendMode },
+                        set: { newMode in
+                            store.preferences.busySendMode = newMode
+                            store.scheduleSave()
+                        }
+                    )) {
+                        Text(l.t("排队", "Queue")).tag(BusySendMode.queue)
+                        if account?.authMode == .dashboard {
+                            Text(l.t("插话 Steer", "Steer")).tag(BusySendMode.steer)
+                        }
+                        Text(l.t("停止并发送", "Stop & Send")).tag(BusySendMode.stopAndSend)
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.mini)
+                    .frame(maxWidth: 260)
+                    Spacer()
+                }
+            }
+
             if !pendingAttachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -276,16 +384,16 @@ public struct ChatView: View {
                 )
 
                 if isStreaming {
-                    if !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && account?.authMode == .dashboard {
+                    if canSend {
                         Button {
                             submitDraft()
                         } label: {
-                            Image(systemName: "arrow.up.circle.fill")
+                            Image(systemName: store.preferences.busySendMode == .stopAndSend ? "arrow.clockwise.circle.fill" : "arrow.up.circle.fill")
                                 .font(.system(size: 22))
                                 .foregroundStyle(Color.accentColor)
                         }
                         .buttonStyle(.plain)
-                        .help(l.t("追加引导 (Steer)", "Steer turn"))
+                        .help(busySendTooltip(l: l))
                     }
                     Button {
                         store.stopGeneration(botId: bot.id)
@@ -317,6 +425,14 @@ public struct ChatView: View {
 
     private var canSend: Bool {
         !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
+    }
+
+    private func busySendTooltip(l: L10n) -> String {
+        switch store.preferences.busySendMode {
+        case .queue: return l.t("加入发送队列", "Add to send queue")
+        case .steer: return l.t("追加引导 (Steer)", "Steer turn")
+        case .stopAndSend: return l.t("停止当前回复并立即发送", "Stop reply and send now")
+        }
     }
 
     private func submitDraft() {
@@ -362,6 +478,8 @@ private struct MessageRowView: View {
     let smoothStreaming: Bool
     let activityText: String?
     let l10n: L10n
+    var onRetry: (() -> Void)? = nil
+    var onRewind: (() -> Void)? = nil
 
     @State private var showReasoning = false
     @State private var copied = false
@@ -486,37 +604,78 @@ private struct MessageRowView: View {
                 }
 
                 if let err = message.errorDetail, !err.isEmpty {
-                    Label(err, systemImage: "exclamationmark.circle.fill")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.red)
+                    HStack(spacing: 8) {
+                        Label(err, systemImage: "exclamationmark.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.red)
+                        if let onRetry {
+                            Button(l10n.t("重试", "Retry")) {
+                                onRetry()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                } else if let onRetry, (message.delivery == .failed || message.delivery == .noReply) {
+                    Button(l10n.t("重试发送", "Retry")) {
+                        onRetry()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
                 }
 
                 // Subtle action footer
-                if !message.text.isEmpty && message.delivery != .streaming {
+                if (!message.text.isEmpty || message.delivery == .queued) && message.delivery != .streaming {
                     HStack(spacing: 8) {
+                        if message.delivery == .queued {
+                            Label(l10n.t("排队中", "Queued"), systemImage: "clock")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
                         if message.isSteer {
                             Text("Steer")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary)
                         }
-                        Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(message.text, forType: .string)
-                            copied = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
-                        } label: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
+                        if !message.text.isEmpty {
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(message.text, forType: .string)
+                                copied = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
+                            } label: {
+                                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(l10n.t("复制全文", "Copy message"))
                         }
-                        .buttonStyle(.plain)
-                        .help(l10n.t("复制全文", "Copy message"))
                     }
                 }
             }
 
             if !isUser {
                 Spacer(minLength: 48)
+            }
+        }
+        .contextMenu {
+            if !message.text.isEmpty {
+                Button(l10n.t("复制全文", "Copy")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(message.text, forType: .string)
+                }
+            }
+            if let onRetry {
+                Button(l10n.t("重试发送", "Retry")) {
+                    onRetry()
+                }
+            }
+            if let onRewind {
+                Divider()
+                Button(l10n.t("回退到此条消息之前", "Rewind Before This Message"), role: .destructive) {
+                    onRewind()
+                }
             }
         }
     }
