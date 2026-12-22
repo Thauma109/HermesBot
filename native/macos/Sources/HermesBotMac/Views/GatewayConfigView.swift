@@ -20,6 +20,10 @@ public enum GatewayConfigTab: String, CaseIterable, Identifiable {
     case memory
     case approvals
     case workspace
+    case cron
+    case channels
+    case webhooksMoA
+    case operations
 
     public var id: String { rawValue }
 
@@ -40,6 +44,10 @@ public enum GatewayConfigTab: String, CaseIterable, Identifiable {
         case .memory: return l.t("记忆与人格", "Memory & Persona")
         case .approvals: return l.t("审批、安全与检查点", "Approvals & Checkpoints")
         case .workspace: return l.t("工作区与托管文件", "Workspace Files")
+        case .cron: return l.t("定时任务与蓝图", "Cron & Blueprints")
+        case .channels: return l.t("消息渠道与配对", "Channels & Pairings")
+        case .webhooksMoA: return l.t("Webhooks 与 MoA", "Webhooks & MoA")
+        case .operations: return l.t("运维、日志与更新", "Operations & Logs")
         }
     }
 
@@ -60,6 +68,10 @@ public enum GatewayConfigTab: String, CaseIterable, Identifiable {
         case .memory: return "brain"
         case .approvals: return "checkmark.shield"
         case .workspace: return "folder"
+        case .cron: return "clock.badge.checkmark"
+        case .channels: return "bubble.left.and.bubble.right"
+        case .webhooksMoA: return "network"
+        case .operations: return "stethoscope"
         }
     }
 }
@@ -198,6 +210,22 @@ public struct GatewayConfigSheet: View {
                         case .workspace:
                             if let mwClient = store.memoryWorkspaceClient {
                                 WorkspaceFilesBrowserPane(store: store, bot: bot, account: acc, client: mwClient)
+                            }
+                        case .cron:
+                            if let opsClient = store.cronChannelsOpsClient {
+                                CronAndBlueprintsPane(store: store, bot: bot, account: acc, client: opsClient)
+                            }
+                        case .channels:
+                            if let opsClient = store.cronChannelsOpsClient {
+                                ChannelsAndPairingsPane(store: store, bot: bot, account: acc, client: opsClient)
+                            }
+                        case .webhooksMoA:
+                            if let opsClient = store.cronChannelsOpsClient {
+                                WebhooksAndMoAPane(store: store, bot: bot, account: acc, client: opsClient)
+                            }
+                        case .operations:
+                            if let opsClient = store.cronChannelsOpsClient, let stClient = store.skillsToolsMCPClient {
+                                OperationsAndLogsPane(store: store, bot: bot, account: acc, client: opsClient, actionClient: stClient)
                             }
                         }
                     }
