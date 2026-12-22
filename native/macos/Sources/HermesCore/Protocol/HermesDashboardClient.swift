@@ -571,7 +571,7 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
         return fresh
     }
 
-    private func callSocketWithAuthRetry(
+    internal func callSocketWithAuthRetry(
         accountId: String,
         baseURL: String,
         proxy: ProxyConfig,

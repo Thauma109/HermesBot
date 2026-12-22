@@ -82,6 +82,7 @@ struct MainWorkspaceView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var inspectorPresented: Bool = true
     @State private var showConnectSheet: Bool = false
+    @State private var showCreateGroupSheet: Bool = false
     @State private var showCommandPalette: Bool = false
     @State private var avatarEditorBot: BotProfile?
 
@@ -91,11 +92,21 @@ struct MainWorkspaceView: View {
             SidebarView(
                 store: store,
                 showConnectSheet: $showConnectSheet,
+                showCreateGroupSheet: $showCreateGroupSheet,
                 avatarEditorBot: $avatarEditorBot
             )
             .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 340)
         } detail: {
-            if let bot = store.selectedBot {
+            if let room = store.selectedGroupRoom {
+                GroupChatView(
+                    store: store,
+                    room: room,
+                    inspectorPresented: $inspectorPresented
+                )
+                .inspector(isPresented: $inspectorPresented) {
+                    GroupInspectorView(store: store, room: room)
+                }
+            } else if let bot = store.selectedBot {
                 ChatView(
                     store: store,
                     bot: bot,
@@ -135,6 +146,9 @@ struct MainWorkspaceView: View {
         .frame(minWidth: 920, minHeight: 620)
         .sheet(isPresented: $showConnectSheet) {
             ConnectGatewaySheet(store: store)
+        }
+        .sheet(isPresented: $showCreateGroupSheet) {
+            CreateGroupChatSheet(store: store)
         }
         .sheet(isPresented: $showCommandPalette) {
             CommandPaletteSheet(store: store, showConnectSheet: $showConnectSheet)
