@@ -69,6 +69,7 @@ public final class WorkspaceStore {
     public let modelsClient: (any DashboardModelsGatewayProtocol)?
     public let skillsToolsMCPClient: (any DashboardSkillsToolsMCPGatewayProtocol)?
     public let memoryWorkspaceClient: (any DashboardMemoryApprovalsWorkspaceGatewayProtocol)?
+    public let cronChannelsOpsClient: (any DashboardCronChannelsOpsGatewayProtocol)?
     private let apiClient: any APIGatewayProtocol
     private let keychain: KeychainStore
     private let persistence: WorkspacePersistence
@@ -84,6 +85,7 @@ public final class WorkspaceStore {
         modelsClient: (any DashboardModelsGatewayProtocol)? = nil,
         skillsToolsMCPClient: (any DashboardSkillsToolsMCPGatewayProtocol)? = nil,
         memoryWorkspaceClient: (any DashboardMemoryApprovalsWorkspaceGatewayProtocol)? = nil,
+        cronChannelsOpsClient: (any DashboardCronChannelsOpsGatewayProtocol)? = nil,
         apiClient: any APIGatewayProtocol = HermesAPIClient(),
         keychain: KeychainStore = .shared,
         persistence: WorkspacePersistence = WorkspacePersistence(),
@@ -94,6 +96,7 @@ public final class WorkspaceStore {
         self.modelsClient = modelsClient ?? (dashboardClient as? any DashboardModelsGatewayProtocol)
         self.skillsToolsMCPClient = skillsToolsMCPClient ?? (dashboardClient as? any DashboardSkillsToolsMCPGatewayProtocol)
         self.memoryWorkspaceClient = memoryWorkspaceClient ?? (dashboardClient as? any DashboardMemoryApprovalsWorkspaceGatewayProtocol)
+        self.cronChannelsOpsClient = cronChannelsOpsClient ?? (dashboardClient as? any DashboardCronChannelsOpsGatewayProtocol)
         self.apiClient = apiClient
         self.keychain = keychain
         self.persistence = persistence
