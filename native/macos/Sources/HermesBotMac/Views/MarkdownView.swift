@@ -6,10 +6,25 @@ import SwiftUI
 public struct HermesMarkdownView: View {
     public let text: String
     public let isUserBubble: Bool
+    public let streaming: Bool
+    public let iuiEnabled: Bool
+    public let iuiHtmlEnabled: Bool
+    public let onSendPrompt: ((String) -> Void)?
 
-    public init(text: String, isUserBubble: Bool = false) {
+    public init(
+        text: String,
+        isUserBubble: Bool = false,
+        streaming: Bool = false,
+        iuiEnabled: Bool = true,
+        iuiHtmlEnabled: Bool = true,
+        onSendPrompt: ((String) -> Void)? = nil
+    ) {
         self.text = text
         self.isUserBubble = isUserBubble
+        self.streaming = streaming
+        self.iuiEnabled = iuiEnabled
+        self.iuiHtmlEnabled = iuiHtmlEnabled
+        self.onSendPrompt = onSendPrompt
     }
 
     public var body: some View {
@@ -30,8 +45,19 @@ public struct HermesMarkdownView: View {
                         .lineSpacing(3)
                         .textSelection(.enabled)
 
-                case .codeBlock(_, let language, let code):
-                    CodeBlockCard(language: language, code: code, isUserBubble: isUserBubble)
+                case .codeBlock(_, let language, let code, let isClosed):
+                    let lowerLang = language.lowercased()
+                    if !isUserBubble && iuiEnabled && (lowerLang == "iui" || (lowerLang == "iui-html" && iuiHtmlEnabled)) {
+                        if streaming && !isClosed {
+                            IUIStreamingPlaceholderView(kind: lowerLang)
+                        } else if lowerLang == "iui-html" {
+                            IUIWebSandboxContainerView(htmlFragment: code, onSendPrompt: onSendPrompt)
+                        } else {
+                            IUINativeBlockView(source: code, onSendPrompt: onSendPrompt)
+                        }
+                    } else {
+                        CodeBlockCard(language: language, code: code, isUserBubble: isUserBubble)
+                    }
 
                 case .mathBlock(_, let latex):
                     MathBlockCard(latex: latex, isUserBubble: isUserBubble)
@@ -251,15 +277,28 @@ public struct StreamingRevealMarkdownView: View {
     public let fullText: String
     public let streaming: Bool
     public let smoothEnabled: Bool
+    public let iuiEnabled: Bool
+    public let iuiHtmlEnabled: Bool
+    public let onSendPrompt: ((String) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var displayedLength: Int = 0
     @State private var lastTick: Date = Date()
 
-    public init(fullText: String, streaming: Bool, smoothEnabled: Bool) {
+    public init(
+        fullText: String,
+        streaming: Bool,
+        smoothEnabled: Bool,
+        iuiEnabled: Bool = true,
+        iuiHtmlEnabled: Bool = true,
+        onSendPrompt: ((String) -> Void)? = nil
+    ) {
         self.fullText = fullText
         self.streaming = streaming
         self.smoothEnabled = smoothEnabled
+        self.iuiEnabled = iuiEnabled
+        self.iuiHtmlEnabled = iuiHtmlEnabled
+        self.onSendPrompt = onSendPrompt
     }
 
     private var shouldPace: Bool {
@@ -275,7 +314,14 @@ public struct StreamingRevealMarkdownView: View {
 
     public var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shouldPace)) { timeline in
-            HermesMarkdownView(text: visibleText, isUserBubble: false)
+            HermesMarkdownView(
+                text: visibleText,
+                isUserBubble: false,
+                streaming: streaming,
+                iuiEnabled: iuiEnabled,
+                iuiHtmlEnabled: iuiHtmlEnabled,
+                onSendPrompt: onSendPrompt
+            )
                 .mask(alignment: .top) {
                     if shouldPace && streaming && visibleText.count > 12 {
                         VStack(spacing: 0) {

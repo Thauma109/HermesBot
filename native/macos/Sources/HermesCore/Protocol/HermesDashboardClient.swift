@@ -1485,6 +1485,46 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
         )
     }
 
+    public func syncIntelligentUISkill(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> Bool {
+        let verifiedBase = try HermesValidation.normalizeDashboardURL(baseURL)
+        let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
+        return try await withFreshAuth(accountId: accountId, baseURL: verifiedBase, proxy: proxy) { token in
+            let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
+            defer { session.invalidateAndCancel() }
+            let listRes = try await jsonRequest(
+                session: session,
+                url: "\(verifiedBase)/api/skills?profile=\(encodedProfile)",
+                method: "GET",
+                headers: ["Authorization": "Bearer \(token)"]
+            )
+            let rows = JSONHelper.array(listRes["skills"] ?? listRes["items"]).map(JSONHelper.dict)
+            if let existing = rows.first(where: { JSONHelper.str($0["name"]) == IntelligentUISkill.name }) {
+                let existingContent = JSONHelper.str(existing["content"])
+                if IntelligentUISkill.extractVersion(from: existingContent) == IntelligentUISkill.version {
+                    return false // Already up to date
+                }
+            }
+            _ = try await jsonRequest(
+                session: session,
+                url: "\(verifiedBase)/api/skills?profile=\(encodedProfile)",
+                method: "POST",
+                headers: ["Authorization": "Bearer \(token)"],
+                body: [
+                    "name": IntelligentUISkill.name,
+                    "content": IntelligentUISkill.content,
+                    "profile": profile,
+                    "enabled": true
+                ]
+            )
+            return true
+        }
+    }
+
     private static func isListScopeFallbackError(_ error: HermesError) -> Bool {
         error.code == "invalid_params"
             || error.statusCode == -32602

@@ -415,6 +415,8 @@ public struct CommandPaletteSheet: View {
 public struct HermesSettingsView: View {
     @Bindable var store: WorkspaceStore
     @State private var showConnect = false
+    @State private var iuiSyncStatus: String?
+    @State private var isSyncingIUI = false
 
     public var body: some View {
         let l = store.l10n
@@ -449,6 +451,38 @@ public struct HermesSettingsView: View {
                     get: { store.preferences.sendOnEnter },
                     set: { store.preferences.sendOnEnter = $0; store.scheduleSave() }
                 ))
+
+                Section(l.t("Intelligent UI", "Intelligent UI")) {
+                    Toggle(l.t("启用内联 Intelligent UI 微件与原生 Swift Charts", "Enable inline Intelligent UI widgets & Swift Charts"), isOn: Binding(
+                        get: { store.preferences.intelligentUIEnabled },
+                        set: { store.preferences.intelligentUIEnabled = $0; store.scheduleSave() }
+                    ))
+                    Toggle(l.t("启用 WKWebView 严格沙箱（iui-html）", "Enable strict WKWebView sandbox (iui-html)"), isOn: Binding(
+                        get: { store.preferences.intelligentUIHtmlSandboxEnabled },
+                        set: { store.preferences.intelligentUIHtmlSandboxEnabled = $0; store.scheduleSave() }
+                    ))
+                    .disabled(!store.preferences.intelligentUIEnabled)
+
+                    HStack {
+                        Button {
+                            isSyncingIUI = true
+                            Task {
+                                let res = await store.syncIntelligentUISkillToAllGateways()
+                                iuiSyncStatus = l.t(
+                                    "同步完成：更新 \(res.synced) · 已最新 \(res.skipped)" + (res.failed > 0 ? " · 失败 \(res.failed)" : ""),
+                                    "Synced: \(res.synced) updated · \(res.skipped) up-to-date" + (res.failed > 0 ? " · \(res.failed) failed" : "")
+                                )
+                                isSyncingIUI = false
+                            }
+                        } label: {
+                            Label(l.t("同步 intelligent-ui 技能到网关", "Sync intelligent-ui Skill to Gateways"), systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(isSyncingIUI)
+                        if let iuiSyncStatus {
+                            Text(iuiSyncStatus).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
             .formStyle(.grouped)
             .tabItem {

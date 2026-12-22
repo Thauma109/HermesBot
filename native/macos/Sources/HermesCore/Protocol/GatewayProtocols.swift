@@ -96,6 +96,13 @@ public protocol DashboardGatewayProtocol: Sendable {
         processId: String,
         proxy: ProxyConfig
     ) async throws
+
+    func syncIntelligentUISkill(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        proxy: ProxyConfig
+    ) async throws -> Bool
 }
 
 public extension DashboardGatewayProtocol {
@@ -133,6 +140,13 @@ public extension DashboardGatewayProtocol {
         processId: String,
         proxy: ProxyConfig
     ) async throws {}
+
+    func syncIntelligentUISkill(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        proxy: ProxyConfig
+    ) async throws -> Bool { false }
 }
 
 public protocol APIGatewayProtocol: Sendable {
