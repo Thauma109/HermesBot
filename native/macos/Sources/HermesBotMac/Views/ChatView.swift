@@ -270,7 +270,7 @@ public struct ChatView: View {
                     Label(l.t("导出对话", "Export Chat"), systemImage: "square.and.arrow.up")
                 }
                 .disabled(messages.isEmpty)
-                .help(l.t("导出为 Markdown / HTML", "Export as Markdown / HTML"))
+                .help(l.t("导出为 Markdown / HTML (⌘⇧E)", "Export as Markdown / HTML (⌘⇧E)"))
 
                 Button {
                     inspectorPresented.toggle()
@@ -289,6 +289,11 @@ public struct ChatView: View {
         }
         .sheet(isPresented: $showBackgroundProcesses) {
             BackgroundProcessSheet(store: store, botId: bot.id, l10n: l)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .hermesExportCurrentChat)) { _ in
+            if !messages.isEmpty {
+                showExportSheet = true
+            }
         }
     }
 
@@ -396,7 +401,7 @@ public struct ChatView: View {
                     }
                     ForEach(queuedSends) { item in
                         HStack(spacing: 6) {
-                            Text(item.text.isEmpty ? "[\(item.attachments.count) 附件]" : item.text)
+                            Text(item.text.isEmpty ? l.t("[\(item.attachments.count) 附件]", "[\(item.attachments.count) attachments]") : item.text)
                                 .font(.system(size: 11.5))
                                 .lineLimit(1)
                                 .foregroundStyle(.primary)

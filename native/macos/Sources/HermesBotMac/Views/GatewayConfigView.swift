@@ -632,7 +632,7 @@ private struct AuxiliaryModelsPane: View {
                 notice = store.l10n.t("已保存辅助任务 \(item.task)", "Saved auxiliary task \(item.task)")
             } else {
                 _ = store.gatewaySettingsCache.rollbackWrite(to: Optional<[AuxiliaryModelEntry]>.none, fence: fence)
-                errorMessage = res.warning ?? "未确认保存"
+                errorMessage = res.warning ?? store.l10n.t("未确认保存", "Save not confirmed")
             }
         } catch {
             _ = store.gatewaySettingsCache.rollbackWrite(to: Optional<[AuxiliaryModelEntry]>.none, fence: fence)
@@ -1474,7 +1474,7 @@ private struct ProviderOAuthPane: View {
                 accountId: account.id, baseURL: account.baseURL, profile: bot.profileName,
                 providerId: session.providerId, sessionId: session.start.sessionId, waitSeconds: 0, proxy: account.proxy
             )
-            pollStatus = "状态：\(res.status)" + (res.accountEmail.map { " (\($0))" } ?? "")
+            pollStatus = store.l10n.t("状态：\(res.status)", "Status: \(res.status)") + (res.accountEmail.map { " (\($0))" } ?? "")
             if res.status == "approved" {
                 activeSession = nil
                 store.gatewaySettingsCache.invalidate(accountId: account.id, section: .models)
@@ -1574,7 +1574,7 @@ private struct QuotaOverviewPane: View {
                                             HStack {
                                                 Text(w.label).font(.system(size: 12))
                                                 Spacer()
-                                                Text(String(format: "%.0f%% 剩余", w.remainingPercent))
+                                                Text(l.t(String(format: "%.0f%% 剩余", w.remainingPercent), String(format: "%.0f%% left", w.remainingPercent)))
                                                     .font(.system(size: 11.5, design: .monospaced))
                                                     .foregroundStyle(w.remainingPercent < 20 ? .orange : .secondary)
                                             }

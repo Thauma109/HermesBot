@@ -27,6 +27,12 @@ final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             name: Notification.Name("com.apple.screenIsUnlocked"),
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWindowDidBecomeMain(_:)),
+            name: NSWindow.didBecomeMainNotification,
+            object: nil
+        )
 
         DispatchQueue.main.async { [weak self] in
             self?.attachCloseDelegateToMainWindow()
@@ -44,7 +50,7 @@ final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
-            for window in sender.windows {
+            for window in sender.windows where window.canBecomeMain {
                 window.makeKeyAndOrderFront(nil)
             }
         }
@@ -57,6 +63,12 @@ final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         // Hide window instead of destroying WebSocket state
         sender.orderOut(nil)
         return false
+    }
+
+    @objc private func handleWindowDidBecomeMain(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window.canBecomeMain, window.delegate == nil {
+            window.delegate = self
+        }
     }
 
     private func attachCloseDelegateToMainWindow() {
@@ -174,6 +186,9 @@ struct MainWorkspaceView: View {
             gatewayConfigInitialBotId = note.object as? String
             showGatewayConfigSheet = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: .hermesOpenCreateGroup)) { _ in
+            showCreateGroupSheet = true
+        }
     }
 }
 
@@ -182,6 +197,8 @@ extension Notification.Name {
     static let hermesOpenConnectGateway = Notification.Name("hermes.openConnectGateway")
     static let hermesToggleInspector = Notification.Name("hermes.toggleInspector")
     static let hermesOpenGatewayConfig = Notification.Name("hermes.openGatewayConfig")
+    static let hermesOpenCreateGroup = Notification.Name("hermes.openCreateGroup")
+    static let hermesExportCurrentChat = Notification.Name("hermes.exportCurrentChat")
 }
 
 // MARK: - App Entry Point
@@ -213,12 +230,22 @@ struct HermesBotMacApp: App {
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
+                Button(store.l10n.t("新建多 Bot 群聊…", "New Multi-Bot Group Chat…")) {
+                    NotificationCenter.default.post(name: .hermesOpenCreateGroup, object: nil)
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+
                 Button(store.l10n.t("接入网关…", "Connect Gateway…")) {
                     NotificationCenter.default.post(name: .hermesOpenConnectGateway, object: nil)
                 }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
 
                 Divider()
+
+                Button(store.l10n.t("导出当前对话…", "Export Current Chat…")) {
+                    NotificationCenter.default.post(name: .hermesExportCurrentChat, object: nil)
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
 
                 Button(store.l10n.t("网关配置…", "Gateway Configuration…")) {
                     NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: nil)
