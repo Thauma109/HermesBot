@@ -415,7 +415,8 @@ public enum VisibleSessionRowMapper {
             } else if !rootTitle.isEmpty {
                 normalizedTitle = rootTitle
             } else {
-                normalizedTitle = "Bot Chat"
+                // Never fabricate "Bot Chat" for untitled rows — mirrors hermesDashboardSessionData.ts:69
+                normalizedTitle = ""
             }
 
             let rootIdCandidate = JSONHelper.str(row["root_id"]).trimmingCharacters(in: .whitespacesAndNewlines)
