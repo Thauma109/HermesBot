@@ -1,33 +1,39 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 import {
-  alignStreamBoundary,
-  fastForwardIntelligentUiFence,
+  createSmoothStreamDriver,
+  resolveNextStreamLength,
   stepRevealViewport,
-  stepSmoothStreamLength,
   STREAM_GROWTH_HOLD_MS,
-  STREAM_MOUNT_INSTANT_THRESHOLD
+  STREAM_MOUNT_INSTANT_THRESHOLD,
+  type SmoothStreamDriver
 } from './streamingReveal'
 
-function prefersReducedMotion(): boolean {
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
+
+function readPrefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  return window.matchMedia(REDUCED_MOTION_QUERY).matches
+}
+
+function subscribeReducedMotion(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {}
+  const media = window.matchMedia(REDUCED_MOTION_QUERY)
+  if (typeof media.addEventListener === 'function') {
+    media.addEventListener('change', listener)
+    return () => media.removeEventListener('change', listener)
+  }
+  return () => {}
+}
+
+function usePrefersReducedMotion(): boolean {
+  return useSyncExternalStore(subscribeReducedMotion, readPrefersReducedMotion, () => true)
 }
 
 export interface SmoothStreamState {
   displayedText: string
   /** True while actively streaming or gliding to finish the last buffered tail. */
   isRevealing: boolean
-}
-
-function resolveNextStreamLength(
-  text: string,
-  current: number,
-  candidate: number,
-  fastForwardIui: boolean
-): number {
-  const aligned = alignStreamBoundary(text, current, candidate)
-  return fastForwardIui ? fastForwardIntelligentUiFence(text, current, aligned) : aligned
 }
 
 /**
@@ -39,8 +45,8 @@ export function useSmoothStreamText(
   streaming: boolean,
   fastForwardIui = false
 ): SmoothStreamState {
-  const reduced = prefersReducedMotion()
-  const initialLength = () => {
+  const reduced = usePrefersReducedMotion()
+  const computeInitialLength = () => {
     if (!streaming || reduced) return text.length
     // Switching back to an already half-streamed session should not replay history from char 0.
     if (text.length > STREAM_MOUNT_INSTANT_THRESHOLD) return text.length
@@ -49,17 +55,13 @@ export function useSmoothStreamText(
       : 0
   }
 
-  const [displayedLength, setDisplayedLength] = useState<number>(initialLength)
+  const [displayedLength, setDisplayedLength] = useState<number>(computeInitialLength)
   const displayedRef = useRef(displayedLength)
   displayedRef.current = displayedLength
-  const targetTextRef = useRef(text)
   const prevTextRef = useRef(text)
-  const streamingRef = useRef(streaming)
-  streamingRef.current = streaming
-  const fastForwardIuiRef = useRef(fastForwardIui)
-  fastForwardIuiRef.current = fastForwardIui
 
-  // Detect non-append mutations (reset, rewind, edit, or reduced-motion toggle) synchronously.
+  // Detect non-append mutations (reset, rewind, edit, or reduced-motion toggle) synchronously
+  // so render never flashes a stale prefix even for a single frame.
   const textReset =
     reduced ||
     text.length < displayedRef.current ||
@@ -68,11 +70,12 @@ export function useSmoothStreamText(
   if (textReset && displayedRef.current !== text.length) {
     displayedRef.current = text.length
   }
-  targetTextRef.current = text
   prevTextRef.current = text
 
+  const driverRef = useRef<SmoothStreamDriver | null>(null)
+
   useEffect(() => {
-    if (reduced) {
+    if (typeof requestAnimationFrame !== 'function') {
       if (displayedRef.current !== text.length) {
         displayedRef.current = text.length
         setDisplayedLength(text.length)
@@ -80,63 +83,29 @@ export function useSmoothStreamText(
       return
     }
 
-    if (textReset) {
-      setDisplayedLength(text.length)
-      return
+    if (!driverRef.current) {
+      driverRef.current = createSmoothStreamDriver({
+        initialText: text,
+        initialLength: displayedRef.current,
+        scheduleFrame: (cb) => requestAnimationFrame(cb),
+        cancelFrame: (id) => {
+          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id)
+        },
+        onLengthChange: (next) => {
+          displayedRef.current = next
+          setDisplayedLength(next)
+        }
+      })
     }
 
-    if (!streaming && displayedRef.current >= text.length) {
-      return
-    }
+    driverRef.current.update({ text, streaming, fastForwardIui, reduced })
+  }, [text, streaming, reduced, fastForwardIui])
 
-    if (typeof requestAnimationFrame !== 'function') {
-      displayedRef.current = text.length
-      setDisplayedLength(text.length)
-      return
-    }
-
-    let rafId: number | null = null
-    let lastTs = 0
-
-    const tick = (ts: number) => {
-      rafId = null
-      const currentTarget = targetTextRef.current
-      const currentDisplayed = displayedRef.current
-      if (currentDisplayed >= currentTarget.length) {
-        return
-      }
-
-      const dt = lastTs ? ts - lastTs : 16.7
-      lastTs = ts
-      const finalizing = !streamingRef.current
-      const candidate = stepSmoothStreamLength(currentDisplayed, currentTarget.length, dt, finalizing)
-      const next = resolveNextStreamLength(
-        currentTarget,
-        currentDisplayed,
-        candidate,
-        fastForwardIuiRef.current
-      )
-
-      if (next !== currentDisplayed) {
-        displayedRef.current = next
-        setDisplayedLength(next)
-      }
-
-      if (next < currentTarget.length) {
-        rafId = requestAnimationFrame(tick)
-      }
-    }
-
-    if (displayedRef.current < text.length) {
-      rafId = requestAnimationFrame(tick)
-    }
-
+  useEffect(() => {
     return () => {
-      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId)
-      }
+      driverRef.current?.stop()
     }
-  }, [text, streaming, reduced, textReset, fastForwardIui])
+  }, [])
 
   const clampedLength = reduced || textReset ? text.length : Math.min(displayedLength, text.length)
   const hasBacklog = !reduced && clampedLength < text.length
@@ -161,7 +130,7 @@ export function StreamingRevealViewport({
   active: boolean
   children: ReactNode
 }) {
-  const reduced = prefersReducedMotion()
+  const reduced = usePrefersReducedMotion()
   const [engaged, setEngaged] = useState(() => active && !reduced)
   const [everEngaged, setEverEngaged] = useState(() => active && !reduced)
   const [enteredOnce] = useState(() => active && !reduced)
@@ -170,6 +139,7 @@ export function StreamingRevealViewport({
   const contentRef = useRef<HTMLDivElement>(null)
   const activeRef = useRef(active && !reduced)
   activeRef.current = active && !reduced
+  const kickRef = useRef<(() => void) | null>(null)
 
   const motionRef = useRef({
     height: 0,
@@ -197,11 +167,17 @@ export function StreamingRevealViewport({
     }
   }, [active, reduced])
 
+  // Keep ResizeObserver & RAF lifecycle bound only to `engaged` so flipping `active: true -> false`
+  // glides smoothly to settle without tearing down the observer or resetting frame timestamps.
   useLayoutEffect(() => {
-    if (!engaged) return
+    if (!engaged) {
+      kickRef.current = null
+      return
+    }
     const viewport = viewportRef.current
     const content = contentRef.current
     if (!viewport || !content || typeof requestAnimationFrame !== 'function') {
+      kickRef.current = null
       setEngaged(false)
       return
     }
@@ -289,16 +265,25 @@ export function StreamingRevealViewport({
         motion.rafId = requestAnimationFrame(step)
       }
     }
+    kickRef.current = kick
 
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(kick) : null
     observer?.observe(content)
     kick()
 
     return () => {
+      kickRef.current = null
       observer?.disconnect()
       stopLoop()
     }
-  }, [engaged, active])
+  }, [engaged])
+
+  // If the RAF loop went idle during a mid-stream pause, wake it once `active` turns false so it settles cleanly.
+  useLayoutEffect(() => {
+    if (engaged && !active && !reduced) {
+      kickRef.current?.()
+    }
+  }, [engaged, active, reduced])
 
   // Historical messages and reduced-motion mounts never wrap with extra DOM.
   // Once a message has streamed, keep the wrapper DOM node structure after settling

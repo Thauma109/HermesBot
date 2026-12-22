@@ -5,6 +5,7 @@ import type { ChatMessage } from '@/types'
 import { MessageBubble } from './MessageBubble'
 import {
   alignStreamBoundary,
+  createSmoothStreamDriver,
   fastForwardIntelligentUiFence,
   stabilizeStreamingMarkdown,
   stepRevealViewport,
@@ -214,5 +215,126 @@ describe('MessageBubble & CSS integration', () => {
     expect(css).toContain('.stream-reveal-feather')
     expect(css).toContain('--stream-feather')
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.stream-reveal-feather/)
+  })
+})
+
+describe('createSmoothStreamDriver persistent RAF scheduling', () => {
+  function createMockRaf() {
+    let nextId = 1
+    const queue = new Map<number, (ts: number) => void>()
+    const scheduleFrame = vi.fn((cb: (ts: number) => void) => {
+      const id = nextId++
+      queue.set(id, cb)
+      return id
+    })
+    const cancelFrame = vi.fn((id: number) => {
+      queue.delete(id)
+    })
+    const flushFrame = (ts: number) => {
+      const entries = Array.from(queue.entries())
+      queue.clear()
+      for (const [, cb] of entries) cb(ts)
+    }
+    return { scheduleFrame, cancelFrame, flushFrame, pendingCount: () => queue.size }
+  }
+
+  it('does not cancel or starve RAF when multiple SSE chunks arrive within a single frame', () => {
+    const raf = createMockRaf()
+    const observed: number[] = []
+    const driver = createSmoothStreamDriver({
+      initialText: '',
+      initialLength: 0,
+      scheduleFrame: raf.scheduleFrame,
+      cancelFrame: raf.cancelFrame,
+      onLengthChange: (len) => observed.push(len)
+    })
+
+    // Simulate 5 rapid SSE chunks arriving before the first display frame fires.
+    driver.update({ text: '你好', streaming: true, fastForwardIui: false, reduced: false })
+    driver.update({ text: '你好世界', streaming: true, fastForwardIui: false, reduced: false })
+    driver.update({ text: '你好世界，这是', streaming: true, fastForwardIui: false, reduced: false })
+    driver.update({ text: '你好世界，这是流式', streaming: true, fastForwardIui: false, reduced: false })
+    driver.update({ text: '你好世界，这是流式输出测试', streaming: true, fastForwardIui: false, reduced: false })
+
+    expect(raf.scheduleFrame).toHaveBeenCalledTimes(1)
+    expect(raf.cancelFrame).toHaveBeenCalledTimes(0)
+    expect(driver.isScheduled()).toBe(true)
+
+    raf.flushFrame(100)
+    expect(observed.length).toBe(1)
+    expect(driver.getDisplayedLength()).toBeGreaterThan(0)
+    expect(driver.getDisplayedLength()).toBeLessThan('你好世界，这是流式输出测试'.length)
+  })
+
+  it('preserves true 120Hz frame dt across continuous incoming chunks instead of resetting lastTs', () => {
+    const raf = createMockRaf()
+    let text = '一'.repeat(120)
+    const driver = createSmoothStreamDriver({
+      initialText: text,
+      initialLength: 0,
+      scheduleFrame: raf.scheduleFrame,
+      cancelFrame: raf.cancelFrame,
+      onLengthChange: () => {}
+    })
+
+    driver.update({ text, streaming: true, fastForwardIui: false, reduced: false })
+    // First frame establishes lastTs = 1000
+    raf.flushFrame(1000)
+    const afterFrame1 = driver.getDisplayedLength()
+
+    // Chunk arrives between frame 1 and frame 2 on a 120Hz display (+8.33ms).
+    text += '二'.repeat(10)
+    driver.update({ text, streaming: true, fastForwardIui: false, reduced: false })
+    expect(raf.cancelFrame).toHaveBeenCalledTimes(0)
+
+    raf.flushFrame(1008.33)
+    const expectedAt120Hz = stepSmoothStreamLength(afterFrame1, text.length, 8.33, false)
+    const buggyAt60Hz = stepSmoothStreamLength(afterFrame1, text.length, 16.67, false)
+    expect(driver.getDisplayedLength()).toBe(expectedAt120Hz)
+    expect(driver.getDisplayedLength()).toBeLessThan(buggyAt60Hz)
+  })
+
+  it('immediately cancels RAF and snaps on reduced-motion toggle or non-append rewind, and recovers after stop()', () => {
+    const raf = createMockRaf()
+    const observed: number[] = []
+    const driver = createSmoothStreamDriver({
+      initialText: 'abcdef',
+      initialLength: 2,
+      scheduleFrame: raf.scheduleFrame,
+      cancelFrame: raf.cancelFrame,
+      onLengthChange: (len) => observed.push(len)
+    })
+
+    driver.update({ text: 'abcdef', streaming: true, fastForwardIui: false, reduced: false })
+    expect(driver.isScheduled()).toBe(true)
+
+    // Non-append rewind (already revealed "ab", then replaced with "xyz") cancels RAF and snaps immediately.
+    driver.update({ text: 'xyz', streaming: true, fastForwardIui: false, reduced: false })
+    expect(raf.cancelFrame).toHaveBeenCalledTimes(1)
+    expect(driver.isScheduled()).toBe(false)
+    expect(driver.getDisplayedLength()).toBe(3)
+    expect(observed.at(-1)).toBe(3)
+
+    // Resume streaming, then toggle reduced-motion on -> snaps immediately.
+    driver.update({ text: 'xyz123456789', streaming: true, fastForwardIui: false, reduced: false })
+    expect(driver.isScheduled()).toBe(true)
+    driver.update({ text: 'xyz123456789', streaming: true, fastForwardIui: false, reduced: true })
+    expect(driver.isScheduled()).toBe(false)
+    expect(driver.getDisplayedLength()).toBe(12)
+
+    // Explicit stop() cancels pending work (StrictMode unmount) and later update() can reschedule cleanly.
+    driver.update({ text: 'xyz123456789000000', streaming: true, fastForwardIui: false, reduced: false })
+    expect(driver.isScheduled()).toBe(true)
+    driver.stop()
+    expect(driver.isScheduled()).toBe(false)
+    expect(raf.pendingCount()).toBe(0)
+
+    driver.update({ text: 'xyz123456789000000', streaming: false, fastForwardIui: false, reduced: false })
+    expect(driver.isScheduled()).toBe(true)
+    for (let i = 0; i < 15 && driver.isScheduled(); i += 1) {
+      raf.flushFrame(2000 + i * 16.67)
+    }
+    expect(driver.getDisplayedLength()).toBe('xyz123456789000000'.length)
+    expect(driver.isScheduled()).toBe(false)
   })
 })
