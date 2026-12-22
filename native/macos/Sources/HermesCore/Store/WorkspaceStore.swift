@@ -168,9 +168,14 @@ public final class WorkspaceStore {
 
     // MARK: - Gateway Connection (Dashboard & API Key)
 
-    public func connectDashboard(baseURL: String, username: String, password: String) async throws {
+    public func connectDashboard(
+        baseURL: String,
+        username: String,
+        password: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws {
         bannerError = nil
-        let result = try await dashboardClient.login(baseURL: baseURL, username: username, password: password)
+        let result = try await dashboardClient.login(baseURL: baseURL, username: username, password: password, proxy: proxy)
 
         let existingIndex = accounts.firstIndex {
             $0.authMode == .dashboard && $0.baseURL == result.baseURL && $0.dashboardUser?.lowercased() == result.user.lowercased()
@@ -182,6 +187,7 @@ public final class WorkspaceStore {
         let version = bumpLoginVersion(for: accountId)
 
         let hostName = URL(string: result.baseURL)?.host ?? result.baseURL
+        let resolvedProxy = proxy.mode == .custom ? proxy : (existingIndex.map { accounts[$0].proxy } ?? proxy)
         let record = AccountRecord(
             id: accountId,
             baseURL: result.baseURL,
@@ -189,6 +195,7 @@ public final class WorkspaceStore {
             displayName: hostName,
             dashboardUser: result.user,
             dashboardGroup: hostName,
+            proxy: resolvedProxy,
             signedIn: true,
             authExpired: false,
             lastError: nil,
@@ -271,7 +278,7 @@ public final class WorkspaceStore {
         isSyncingGateways = true
         defer { isSyncingGateways = false }
 
-        let fetched = try await dashboardClient.listProfiles(accountId: accountId, baseURL: account.baseURL)
+        let fetched = try await dashboardClient.listProfiles(accountId: accountId, baseURL: account.baseURL, proxy: account.proxy)
         guard isLoginCurrent(accountId: accountId, version: version) else { return }
 
         let existingById = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) })
@@ -356,7 +363,7 @@ public final class WorkspaceStore {
             let list: [SessionSummary]
             switch acc.authMode {
             case .dashboard:
-                list = try await dashboardClient.listSessions(accountId: acc.id, baseURL: acc.baseURL, profile: bot.profileName)
+                list = try await dashboardClient.listSessions(accountId: acc.id, baseURL: acc.baseURL, profile: bot.profileName, proxy: acc.proxy)
             case .apiKey:
                 let key = try? keychain.loadAPIKey(for: acc.id)
                 list = try await apiClient.listSessions(baseURL: acc.baseURL, apiKey: key, proxy: acc.proxy)
@@ -416,7 +423,8 @@ public final class WorkspaceStore {
                 accountId: acc.id,
                 baseURL: acc.baseURL,
                 profile: bot.profileName,
-                sessionId: sessionId
+                sessionId: sessionId,
+                proxy: acc.proxy
             )
             guard isLoginCurrent(accountId: acc.id, version: version) else { return }
             let scope = conversationScope(botId: botId, sessionId: sessionId)
@@ -437,7 +445,8 @@ public final class WorkspaceStore {
                 accountId: acc.id,
                 baseURL: acc.baseURL,
                 profile: bot.profileName,
-                sessionId: sessionId
+                sessionId: sessionId,
+                proxy: acc.proxy
             )
         }
         sessionsByBot[botId]?.removeAll { $0.id == sessionId }
@@ -470,7 +479,8 @@ public final class WorkspaceStore {
                         baseURL: acc.baseURL,
                         profile: bot.profileName,
                         sessionId: sid,
-                        text: trimmed
+                        text: trimmed,
+                        proxy: acc.proxy
                     )
                 }
                 scheduleSave()
@@ -506,8 +516,8 @@ public final class WorkspaceStore {
             var currentSessionId = initialSessionId
             var currentScope = initialScope
 
-            let handleEvent: @Sendable (GatewayStreamEvent) -> Void = { event in
-                Task { @MainActor [weak self] in
+            let handleEvent: @Sendable (GatewayStreamEvent) -> Void = { [weak self] event in
+                Task { @MainActor in
                     guard let self, self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
                     switch event {
                     case .sessionResolved(let resolvedId):
@@ -632,6 +642,7 @@ public final class WorkspaceStore {
                         sessionId: initialSessionId,
                         text: trimmed,
                         attachments: attachments,
+                        proxy: acc.proxy,
                         onEvent: handleEvent
                     )
                 case .apiKey:
@@ -648,6 +659,7 @@ public final class WorkspaceStore {
                         onEvent: handleEvent
                     )
                 }
+                guard self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
                 if !Task.isCancelled {
                     self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
                         if msg.delivery == .streaming { msg.delivery = .sent }
@@ -655,11 +667,13 @@ public final class WorkspaceStore {
                     self.finishTurn(botId: botId)
                 }
             } catch is CancellationError {
+                guard self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
                 self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
                     if msg.delivery == .streaming { msg.delivery = .interrupted }
                 }
                 self.finishTurn(botId: botId)
             } catch let err as HermesError {
+                guard self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
                 if err.isAuthExpired {
                     self.markAuthExpired(accountId: acc.id, message: err.message)
                 }
@@ -670,6 +684,7 @@ public final class WorkspaceStore {
                 self.bannerError = err.message
                 self.finishTurn(botId: botId)
             } catch {
+                guard self.isLoginCurrent(accountId: acc.id, version: loginVersion) else { return }
                 let detail = HermesValidation.redactSecrets(error.localizedDescription)
                 self.mutateAssistantMessage(scope: currentScope, messageId: assistantMsgId) { msg in
                     msg.delivery = .failed
@@ -695,7 +710,7 @@ public final class WorkspaceStore {
             switch acc.authMode {
             case .dashboard:
                 if let sid = bot.activeSessionId, !sid.hasPrefix("draft-") {
-                    try? await dashboardClient.interruptSession(accountId: acc.id, baseURL: acc.baseURL, profile: bot.profileName, sessionId: sid)
+                    try? await dashboardClient.interruptSession(accountId: acc.id, baseURL: acc.baseURL, profile: bot.profileName, sessionId: sid, proxy: acc.proxy)
                 }
             case .apiKey:
                 if let runId {
@@ -722,7 +737,8 @@ public final class WorkspaceStore {
                     profile: bot.profileName,
                     sessionId: approval.sessionId,
                     approvalId: approval.id,
-                    decision: decision
+                    decision: decision,
+                    proxy: acc.proxy
                 )
             case .apiKey:
                 if let runId = approval.runId ?? activeRunIdByBot[botId] {
@@ -754,7 +770,8 @@ public final class WorkspaceStore {
                 profile: bot.profileName,
                 sessionId: clarify.sessionId,
                 clarifyId: clarify.id,
-                answer: answer
+                answer: answer,
+                proxy: acc.proxy
             )
         } catch {
             bannerError = error.localizedDescription

@@ -105,11 +105,15 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <string>Hermes Bot needs microphone access for voice input.</string>
   ${ICON_PLIST_ENTRY}
 </dict>
+</plist>
 PLIST
+
+plutil -lint "$CONTENTS_DIR/Info.plist" >/dev/null
 
 # Ad-hoc local sign so macOS Keychain & Launch Services behave cleanly on local machines.
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+  codesign --force --deep --sign - "$APP_DIR"
+  codesign --verify --deep --strict "$APP_DIR"
 fi
 
 APP_SIZE="$(du -sh "$APP_DIR" | awk '{print $1}')"

@@ -114,9 +114,10 @@ public actor DashboardSocket {
         self.wsTask = wsTask
     }
 
-    public static func connect(baseURL: String, token: String) async throws -> DashboardSocket {
+    public static func connect(baseURL: String, token: String, proxy: ProxyConfig = ProxyConfig()) async throws -> DashboardSocket {
         let verified = try HermesValidation.normalizeDashboardURL(baseURL)
-        let session = try HermesSessionFactory.makeSession(timeoutInterval: 20)
+        let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
+        defer { session.invalidateAndCancel() }
         var req = URLRequest(url: URL(string: "\(verified)/api/auth/ws-ticket")!)
         req.httpMethod = "POST"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -147,7 +148,7 @@ public actor DashboardSocket {
             throw HermesError(message: "无法构建 WebSocket 地址")
         }
 
-        let wsSession = try HermesSessionFactory.makeSession(timeoutInterval: 30)
+        let wsSession = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 30)
         let wsTask = wsSession.webSocketTask(with: wsURL)
         wsTask.maximumMessageSize = 16 * 1024 * 1024
         wsTask.resume()
@@ -312,8 +313,13 @@ public actor DashboardSocket {
 public actor HermesDashboardClient {
     private static let callbackURI = "http://127.0.0.1/hermes-bot-dashboard-login"
 
+    private struct SocketEntry {
+        let socket: DashboardSocket
+        let proxy: ProxyConfig
+    }
+
     private var accessCache: [String: DashboardAccess] = [:]
-    private var sockets: [String: DashboardSocket] = [:]
+    private var sockets: [String: SocketEntry] = [:]
 
     public init() {}
 
@@ -322,7 +328,8 @@ public actor HermesDashboardClient {
         baseURL rawBaseURL: String,
         username: String,
         password: String,
-        profile: String = ""
+        profile: String = "",
+        proxy: ProxyConfig = ProxyConfig()
     ) async throws -> DashboardLoginResult {
         let base = try HermesValidation.normalizeDashboardURL(rawBaseURL)
         guard !username.isEmpty, !password.isEmpty, username.count <= 1024, password.count <= 4096 else {
@@ -333,7 +340,7 @@ public actor HermesDashboardClient {
         }
 
         let noRedirect = NoRedirectDelegate()
-        let session = try HermesSessionFactory.makeSession(timeoutInterval: 20, delegate: noRedirect)
+        let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20, delegate: noRedirect)
         defer { session.invalidateAndCancel() }
 
         // 1. Discover password auth provider
@@ -363,11 +370,12 @@ public actor HermesDashboardClient {
             URLQueryItem(name: "redirect_uri", value: Self.callbackURI),
             URLQueryItem(name: "state", value: state)
         ]
-        let (_, authResp) = try await session.data(from: authComps.url!)
+        let authURL = authComps.url!
+        let (_, authResp) = try await session.data(from: authURL)
         guard let httpResp = authResp as? HTTPURLResponse else {
             throw HermesError(message: "Hermes Dashboard 登录响应无效")
         }
-        let pkceCookie = extractPKCECookie(from: httpResp)
+        let pkceCookie = Self.extractPKCECookie(from: httpResp, url: authURL)
         guard httpResp.statusCode == 302, let pkceCookie else {
             throw HermesError(message: "该 Hermes Dashboard 不支持原生密码登录 (HTTP \(httpResp.statusCode))", statusCode: httpResp.statusCode)
         }
@@ -401,9 +409,13 @@ public actor HermesDashboardClient {
         return DashboardLoginResult(baseURL: base, credential: credential, access: access, user: username)
     }
 
-    public func refresh(baseURL rawBaseURL: String, credential: DashboardCredential) async throws -> (credential: DashboardCredential, access: DashboardAccess) {
+    public func refresh(
+        baseURL rawBaseURL: String,
+        credential: DashboardCredential,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> (credential: DashboardCredential, access: DashboardAccess) {
         let base = try HermesValidation.normalizeDashboardURL(rawBaseURL)
-        let session = try HermesSessionFactory.makeSession(timeoutInterval: 20)
+        let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
         defer { session.invalidateAndCancel() }
         let tokenJSON = try await jsonRequest(
             session: session,
@@ -423,14 +435,15 @@ public actor HermesDashboardClient {
 
     public func clearAccount(_ accountId: String) async {
         accessCache.removeValue(forKey: accountId)
-        if let socket = sockets.removeValue(forKey: accountId) {
-            await socket.close()
+        if let entry = sockets.removeValue(forKey: accountId) {
+            await entry.socket.close()
         }
     }
 
     public func validAccessToken(
         accountId: String,
         baseURL: String,
+        proxy: ProxyConfig = ProxyConfig(),
         keychain: KeychainStore = .shared
     ) async throws -> String {
         if let cached = accessCache[accountId], !cached.isNearExpiry {
@@ -439,26 +452,39 @@ public actor HermesDashboardClient {
         guard let stored = try keychain.loadDashboardCredential(for: accountId) else {
             throw HermesError(message: "未找到已保存的 Dashboard 登录凭据，请重新登录", statusCode: 401, isAuthExpired: true)
         }
-        let refreshed = try await refresh(baseURL: baseURL, credential: stored)
+        let refreshed = try await refresh(baseURL: baseURL, credential: stored, proxy: proxy)
         try keychain.saveDashboardCredential(refreshed.credential, for: accountId)
         accessCache[accountId] = refreshed.access
         return refreshed.access.token
     }
 
-    public func socket(accountId: String, baseURL: String, keychain: KeychainStore = .shared) async throws -> DashboardSocket {
-        if let existing = sockets[accountId], await !existing.isEnded {
-            return existing
+    public func socket(
+        accountId: String,
+        baseURL: String,
+        proxy: ProxyConfig = ProxyConfig(),
+        keychain: KeychainStore = .shared
+    ) async throws -> DashboardSocket {
+        if let existing = sockets[accountId] {
+            if existing.proxy == proxy, await !existing.socket.isEnded {
+                return existing.socket
+            }
+            sockets.removeValue(forKey: accountId)
+            await existing.socket.close()
         }
-        let token = try await validAccessToken(accountId: accountId, baseURL: baseURL, keychain: keychain)
-        let fresh = try await DashboardSocket.connect(baseURL: baseURL, token: token)
-        sockets[accountId] = fresh
+        let token = try await validAccessToken(accountId: accountId, baseURL: baseURL, proxy: proxy, keychain: keychain)
+        let fresh = try await DashboardSocket.connect(baseURL: baseURL, token: token, proxy: proxy)
+        sockets[accountId] = SocketEntry(socket: fresh, proxy: proxy)
         return fresh
     }
 
     // MARK: - Profile & Session Operations
 
-    public func listProfiles(accountId: String, baseURL: String) async throws -> [BotProfile] {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL)
+    public func listProfiles(
+        accountId: String,
+        baseURL: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> [BotProfile] {
+        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
         let res = try await sock.call(method: "profiles.list", params: ["include_sessions": false])
         let rawList = JSONHelper.array(res["profiles"]).map(JSONHelper.dict)
         let groupName = URL(string: baseURL)?.host ?? "Hermes"
@@ -492,9 +518,14 @@ public actor HermesDashboardClient {
         }
     }
 
-    public func listSessions(accountId: String, baseURL: String, profile: String) async throws -> [SessionSummary] {
+    public func listSessions(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> [SessionSummary] {
         do {
-            let sock = try await socket(accountId: accountId, baseURL: baseURL)
+            let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
             let res = try await sock.call(method: "session.list", params: [
                 "profile": profile,
                 "limit": 40,
@@ -504,8 +535,8 @@ public actor HermesDashboardClient {
             return parseSessions(items)
         } catch {
             // REST fallback `/api/sessions?profile=...`
-            let token = try await validAccessToken(accountId: accountId, baseURL: baseURL)
-            let session = try HermesSessionFactory.makeSession(timeoutInterval: 20)
+            let token = try await validAccessToken(accountId: accountId, baseURL: baseURL, proxy: proxy)
+            let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
             defer { session.invalidateAndCancel() }
             let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
             let res = try await jsonRequest(
@@ -519,9 +550,15 @@ public actor HermesDashboardClient {
         }
     }
 
-    public func getSessionMessages(accountId: String, baseURL: String, profile: String, sessionId: String) async throws -> [ChatMessage] {
-        let token = try await validAccessToken(accountId: accountId, baseURL: baseURL)
-        let session = try HermesSessionFactory.makeSession(timeoutInterval: 25)
+    public func getSessionMessages(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> [ChatMessage] {
+        let token = try await validAccessToken(accountId: accountId, baseURL: baseURL, proxy: proxy)
+        let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 25)
         defer { session.invalidateAndCancel() }
         let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
         let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
@@ -550,13 +587,19 @@ public actor HermesDashboardClient {
         }
     }
 
-    public func deleteSession(accountId: String, baseURL: String, profile: String, sessionId: String) async throws {
+    public func deleteSession(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws {
         do {
-            let sock = try await socket(accountId: accountId, baseURL: baseURL)
+            let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
             _ = try await sock.call(method: "session.delete", params: ["profile": profile, "session_id": sessionId])
         } catch {
-            let token = try await validAccessToken(accountId: accountId, baseURL: baseURL)
-            let session = try HermesSessionFactory.makeSession(timeoutInterval: 20)
+            let token = try await validAccessToken(accountId: accountId, baseURL: baseURL, proxy: proxy)
+            let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
             defer { session.invalidateAndCancel() }
             let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
             let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
@@ -569,8 +612,15 @@ public actor HermesDashboardClient {
         }
     }
 
-    public func steerMessage(accountId: String, baseURL: String, profile: String, sessionId: String, text: String) async throws {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL)
+    public func steerMessage(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        text: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws {
+        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
         _ = try await sock.call(method: "session.redirect", params: [
             "profile": profile,
             "session_id": sessionId,
@@ -578,16 +628,30 @@ public actor HermesDashboardClient {
         ])
     }
 
-    public func interruptSession(accountId: String, baseURL: String, profile: String, sessionId: String) async throws {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL)
+    public func interruptSession(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws {
+        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
         _ = try await sock.call(method: "session.interrupt", params: [
             "profile": profile,
             "session_id": sessionId
         ])
     }
 
-    public func decideApproval(accountId: String, baseURL: String, profile: String, sessionId: String, approvalId: String, decision: ApprovalDecision) async throws {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL)
+    public func decideApproval(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        approvalId: String,
+        decision: ApprovalDecision,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws {
+        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
         _ = try await sock.call(method: "approval.respond", params: [
             "profile": profile,
             "session_id": sessionId,
@@ -596,8 +660,16 @@ public actor HermesDashboardClient {
         ])
     }
 
-    public func decideClarify(accountId: String, baseURL: String, profile: String, sessionId: String, clarifyId: String, answer: String) async throws {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL)
+    public func decideClarify(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        clarifyId: String,
+        answer: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws {
+        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
         _ = try await sock.call(method: "clarify.respond", params: [
             "profile": profile,
             "session_id": sessionId,
@@ -614,9 +686,10 @@ public actor HermesDashboardClient {
         sessionId: String?,
         text: String,
         attachments: [AttachmentItem],
+        proxy: ProxyConfig = ProxyConfig(),
         onEvent: @escaping @Sendable (GatewayStreamEvent) -> Void
     ) async throws {
-        let sock = try await socket(accountId: accountId, baseURL: baseURL)
+        let sock = try await socket(accountId: accountId, baseURL: baseURL, proxy: proxy)
         let scope: [String: Any] = ["profile": profile]
 
         // 1. Resume existing session or create a new runtime session
@@ -828,13 +901,18 @@ public actor HermesDashboardClient {
         return (DashboardAccess(token: token, expiresAt: expiresAt), refreshToken)
     }
 
-    private func extractPKCECookie(from response: HTTPURLResponse) -> String? {
+    internal static func extractPKCECookie(from response: HTTPURLResponse, url: URL) -> String? {
+        var stringHeaders: [String: String] = [:]
         for (key, value) in response.allHeaderFields {
-            guard String(describing: key).lowercased() == "set-cookie" else { continue }
-            let raw = String(describing: value)
-            // Split cookies carefully; look for hermes_session_pkce
-            let segments = raw.components(separatedBy: ",")
-            for segment in segments {
+            stringHeaders[String(describing: key)] = String(describing: value)
+        }
+        let parsedCookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
+        if let pkce = parsedCookies.first(where: { $0.name.contains("hermes_session_pkce") && !$0.value.isEmpty }) {
+            return "\(pkce.name)=\(pkce.value)"
+        }
+        // Fallback for non-standard Set-Cookie formatting
+        for (key, value) in stringHeaders where key.lowercased() == "set-cookie" {
+            for segment in value.components(separatedBy: ",") {
                 let pair = segment.components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces) ?? ""
                 if pair.contains("hermes_session_pkce") && pair.contains("=") {
                     return pair

@@ -152,4 +152,41 @@ final class HermesCoreTests: XCTestCase {
 
         try? FileManager.default.removeItem(at: tempDir)
     }
+
+    // MARK: - Transport Proxy & PKCE Cookie Parsing
+
+    func testSessionFactoryCustomProxyValidation() throws {
+        let validHTTP = try HermesSessionFactory.makeSession(
+            proxy: ProxyConfig(mode: .custom, url: "http://127.0.0.1:7890")
+        )
+        validHTTP.invalidateAndCancel()
+
+        let validSOCKS = try HermesSessionFactory.makeSession(
+            proxy: ProxyConfig(mode: .custom, url: "socks5://user:pass@127.0.0.1:7891")
+        )
+        validSOCKS.invalidateAndCancel()
+
+        XCTAssertThrowsError(try HermesSessionFactory.makeSession(
+            proxy: ProxyConfig(mode: .custom, url: "")
+        ))
+        XCTAssertThrowsError(try HermesSessionFactory.makeSession(
+            proxy: ProxyConfig(mode: .custom, url: "ftp://127.0.0.1:21")
+        ))
+    }
+
+    func testExtractPKCECookieWithExpiresCommaAndMultipleCookies() throws {
+        let url = try XCTUnwrap(URL(string: "https://hermes.example.com/auth/native/authorize"))
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: url,
+            statusCode: 302,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Set-Cookie": "other=abc; Expires=Tue, 22 Dec 2026 12:00:00 GMT; Path=/, hermes_session_pkce=pkce_tok_123; Expires=Tue, 22 Dec 2026 12:05:00 GMT; HttpOnly; SameSite=Lax; Path=/"
+            ]
+        ))
+        XCTAssertEqual(
+            HermesDashboardClient.extractPKCECookie(from: response, url: url),
+            "hermes_session_pkce=pkce_tok_123"
+        )
+    }
 }
