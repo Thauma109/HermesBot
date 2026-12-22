@@ -68,6 +68,7 @@ public final class WorkspaceStore {
     private let groupClient: (any GroupChatGatewayProtocol)?
     public let modelsClient: (any DashboardModelsGatewayProtocol)?
     public let skillsToolsMCPClient: (any DashboardSkillsToolsMCPGatewayProtocol)?
+    public let memoryWorkspaceClient: (any DashboardMemoryApprovalsWorkspaceGatewayProtocol)?
     private let apiClient: any APIGatewayProtocol
     private let keychain: KeychainStore
     private let persistence: WorkspacePersistence
@@ -82,6 +83,7 @@ public final class WorkspaceStore {
         groupClient: (any GroupChatGatewayProtocol)? = nil,
         modelsClient: (any DashboardModelsGatewayProtocol)? = nil,
         skillsToolsMCPClient: (any DashboardSkillsToolsMCPGatewayProtocol)? = nil,
+        memoryWorkspaceClient: (any DashboardMemoryApprovalsWorkspaceGatewayProtocol)? = nil,
         apiClient: any APIGatewayProtocol = HermesAPIClient(),
         keychain: KeychainStore = .shared,
         persistence: WorkspacePersistence = WorkspacePersistence(),
@@ -91,6 +93,7 @@ public final class WorkspaceStore {
         self.groupClient = groupClient ?? (dashboardClient as? any GroupChatGatewayProtocol)
         self.modelsClient = modelsClient ?? (dashboardClient as? any DashboardModelsGatewayProtocol)
         self.skillsToolsMCPClient = skillsToolsMCPClient ?? (dashboardClient as? any DashboardSkillsToolsMCPGatewayProtocol)
+        self.memoryWorkspaceClient = memoryWorkspaceClient ?? (dashboardClient as? any DashboardMemoryApprovalsWorkspaceGatewayProtocol)
         self.apiClient = apiClient
         self.keychain = keychain
         self.persistence = persistence
