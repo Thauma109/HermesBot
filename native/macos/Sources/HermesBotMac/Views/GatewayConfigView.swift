@@ -17,6 +17,9 @@ public enum GatewayConfigTab: String, CaseIterable, Identifiable {
     case toolsets
     case runtime
     case mcp
+    case memory
+    case approvals
+    case workspace
 
     public var id: String { rawValue }
 
@@ -34,6 +37,9 @@ public enum GatewayConfigTab: String, CaseIterable, Identifiable {
         case .toolsets: return l.t("工具集与终端", "Toolsets & Terminal")
         case .runtime: return l.t("运行、委派与浏览器", "Runtime & Browser")
         case .mcp: return l.t("MCP 服务", "MCP Servers")
+        case .memory: return l.t("记忆与人格", "Memory & Persona")
+        case .approvals: return l.t("审批、安全与检查点", "Approvals & Checkpoints")
+        case .workspace: return l.t("工作区与托管文件", "Workspace Files")
         }
     }
 
@@ -51,6 +57,9 @@ public enum GatewayConfigTab: String, CaseIterable, Identifiable {
         case .toolsets: return "wrench.and.screwdriver"
         case .runtime: return "slider.horizontal.2.square"
         case .mcp: return "puzzlepiece.extension"
+        case .memory: return "brain"
+        case .approvals: return "checkmark.shield"
+        case .workspace: return "folder"
         }
     }
 }
@@ -177,6 +186,18 @@ public struct GatewayConfigSheet: View {
                         case .mcp:
                             if let stClient = store.skillsToolsMCPClient {
                                 MCPServersPane(store: store, bot: bot, account: acc, client: stClient)
+                            }
+                        case .memory:
+                            if let mwClient = store.memoryWorkspaceClient, let stClient = store.skillsToolsMCPClient {
+                                MemoryAndPersonaPane(store: store, bot: bot, account: acc, client: mwClient, profileClient: stClient)
+                            }
+                        case .approvals:
+                            if let mwClient = store.memoryWorkspaceClient, let stClient = store.skillsToolsMCPClient {
+                                ApprovalsAndCheckpointsPane(store: store, bot: bot, account: acc, client: mwClient, profileClient: stClient)
+                            }
+                        case .workspace:
+                            if let mwClient = store.memoryWorkspaceClient {
+                                WorkspaceFilesBrowserPane(store: store, bot: bot, account: acc, client: mwClient)
                             }
                         }
                     }
