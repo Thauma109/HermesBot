@@ -377,6 +377,7 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
   const scrollFrame = useRef<number | null>(null)
   const timelineFrameRef = useRef<number | null>(null)
   const stickToBottom = useRef(!isAroundMode)
+  const manualScrollLock = useRef(false)
   const wasAroundMode = useRef(isAroundMode)
   const isAroundModeRef = useRef(isAroundMode)
   isAroundModeRef.current = isAroundMode
@@ -597,7 +598,17 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
   }, [])
 
   const updateScrollState = useCallback((view: HTMLDivElement) => {
-    const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < STICKY_THRESHOLD_PX
+    const distanceToBottom = view.scrollHeight - view.scrollTop - view.clientHeight
+    if (manualScrollLock.current) {
+      if (distanceToBottom <= 12) {
+        manualScrollLock.current = false
+      } else {
+        stickToBottom.current = false
+        setAway(true)
+        return
+      }
+    }
+    const atBottom = distanceToBottom < STICKY_THRESHOLD_PX
     stickToBottom.current = atBottom
     setAway(!atBottom)
     if (atBottom) {
@@ -754,6 +765,7 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
     )
     if (startedSend) {
       if (stopMotion.current) setFocusTarget(undefined)
+      manualScrollLock.current = false
       stickToBottom.current = true
       setAway(false)
       clearUnseen()
@@ -912,6 +924,7 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
     scrollFrame.current = null
     if (timelineFrameRef.current !== null) cancelAnimationFrame(timelineFrameRef.current)
     timelineFrameRef.current = null
+    manualScrollLock.current = false
     stickToBottom.current = true
     setAway(false)
     clearUnseen()
@@ -927,7 +940,18 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
     <div className="relative isolate flex min-h-0 flex-1 flex-col" data-hermes-around-view={isAroundMode ? 'true' : undefined}>
       <div
         ref={scrollRef}
-        onWheel={interruptMotion}
+        onWheel={(event) => {
+          interruptMotion()
+          const view = event.currentTarget
+          if (event.deltaY < 0 && typing && view.scrollHeight > view.clientHeight + 2) {
+            manualScrollLock.current = true
+            stickToBottom.current = false
+            setAway(true)
+          } else if (event.deltaY > 0 && manualScrollLock.current &&
+            view.scrollHeight - view.scrollTop - view.clientHeight < STICKY_THRESHOLD_PX) {
+            manualScrollLock.current = false
+          }
+        }}
         onPointerDown={interruptMotion}
         onKeyDown={interruptMotion}
         onScroll={(event) => {
@@ -1048,6 +1072,14 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
                                   ? handleEditQueued : undefined}
                                 canRegenerate={regenerableAssistantIds.has(message.id)}
                                 typing={typing}
+                                streaming={Boolean(
+                                  !isAroundMode &&
+                                  typing &&
+                                  message.role === 'bot' &&
+                                  !message.botAuthor &&
+                                  latestTurn &&
+                                  (latestTurn === message || latestTurn.id === message.id)
+                                )}
                                 onHide={message.delivery !== 'queued' && message.delivery !== 'sending' && message.delivery !== 'accepted' &&
                                   (message.id.startsWith('hermes_') || message.delivery === 'failed')
                                   ? hideInConversation : undefined}
