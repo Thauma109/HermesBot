@@ -15,6 +15,7 @@ public struct ChatView: View {
     @State private var lightboxPayload: LightboxPayload?
     @State private var showExportSheet = false
     @State private var showBackgroundProcesses = false
+    @State private var showModelPicker = false
     @State private var showTimelineRail = true
     @State private var focusedMessageId: String?
 
@@ -217,9 +218,32 @@ public struct ChatView: View {
                             .font(.system(size: 13.5, weight: .semibold))
                         HStack(spacing: 5) {
                             if let model = bot.model ?? account?.model {
-                                Text(model)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                if account?.authMode == .dashboard {
+                                    Button {
+                                        showModelPicker.toggle()
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Text(model)
+                                                .font(.system(size: 11))
+                                            if let effort = store.sessionModelByBot[bot.id]?.reasoningEffort {
+                                                Text("· \(effort.displayName)")
+                                                    .font(.system(size: 10.5))
+                                            }
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 8.5, weight: .semibold))
+                                        }
+                                        .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .popover(isPresented: $showModelPicker, arrowEdge: .bottom) {
+                                        SessionModelPickerPopover(store: store, bot: bot)
+                                    }
+                                    .help(l.t("切换会话模型与推理强度", "Switch session model & reasoning effort"))
+                                } else {
+                                    Text(model)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             if isStreaming, let activity = store.activityTextByBot[bot.id] {
                                 Text("· \(activity)")

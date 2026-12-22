@@ -84,6 +84,8 @@ struct MainWorkspaceView: View {
     @State private var showConnectSheet: Bool = false
     @State private var showCreateGroupSheet: Bool = false
     @State private var showCommandPalette: Bool = false
+    @State private var showGatewayConfigSheet: Bool = false
+    @State private var gatewayConfigInitialBotId: String?
     @State private var avatarEditorBot: BotProfile?
 
     var body: some View {
@@ -153,6 +155,9 @@ struct MainWorkspaceView: View {
         .sheet(isPresented: $showCommandPalette) {
             CommandPaletteSheet(store: store, showConnectSheet: $showConnectSheet)
         }
+        .sheet(isPresented: $showGatewayConfigSheet) {
+            GatewayConfigSheet(store: store, initialBotId: gatewayConfigInitialBotId ?? store.selectedBot?.id)
+        }
         .sheet(item: $avatarEditorBot) { bot in
             BotAvatarStudioSheet(store: store, bot: bot)
         }
@@ -165,6 +170,10 @@ struct MainWorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: .hermesToggleInspector)) { _ in
             inspectorPresented.toggle()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .hermesOpenGatewayConfig)) { note in
+            gatewayConfigInitialBotId = note.object as? String
+            showGatewayConfigSheet = true
+        }
     }
 }
 
@@ -172,6 +181,7 @@ extension Notification.Name {
     static let hermesOpenCommandPalette = Notification.Name("hermes.openCommandPalette")
     static let hermesOpenConnectGateway = Notification.Name("hermes.openConnectGateway")
     static let hermesToggleInspector = Notification.Name("hermes.toggleInspector")
+    static let hermesOpenGatewayConfig = Notification.Name("hermes.openGatewayConfig")
 }
 
 // MARK: - App Entry Point
@@ -209,6 +219,11 @@ struct HermesBotMacApp: App {
                 .keyboardShortcut("g", modifiers: [.command, .shift])
 
                 Divider()
+
+                Button(store.l10n.t("网关配置…", "Gateway Configuration…")) {
+                    NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: nil)
+                }
+                .keyboardShortcut(",", modifiers: [.command, .shift])
 
                 Button(store.l10n.t("命令面板", "Command Palette")) {
                     NotificationCenter.default.post(name: .hermesOpenCommandPalette, object: nil)

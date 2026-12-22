@@ -40,6 +40,8 @@ public final class WorkspaceStore {
     public var isSyncingGateways: Bool = false
     public let voiceController = VoiceInputController()
     public let speechController = SpeechPlaybackController()
+    public let gatewaySettingsCache = GatewaySettingsCache()
+    public var sessionModelByBot: [String: SessionModelState] = [:]
 
     // Concurrency guards (mirrors docs/architecture.md HISTORY-1, CREATE-1, loginVersion fencing & ReplyWatchdog)
     private var loginVersions: [String: UInt64] = [:]
@@ -63,14 +65,20 @@ public final class WorkspaceStore {
 
     private let dashboardClient: any DashboardGatewayProtocol
     private let groupClient: (any GroupChatGatewayProtocol)?
+    public let modelsClient: (any DashboardModelsGatewayProtocol)?
     private let apiClient: any APIGatewayProtocol
     private let keychain: KeychainStore
     private let persistence: WorkspacePersistence
     private let mediaStore: AuthenticatedMediaStore
 
+    public var concreteDashboardClient: HermesDashboardClient? {
+        dashboardClient as? HermesDashboardClient
+    }
+
     public init(
         dashboardClient: any DashboardGatewayProtocol = HermesDashboardClient(),
         groupClient: (any GroupChatGatewayProtocol)? = nil,
+        modelsClient: (any DashboardModelsGatewayProtocol)? = nil,
         apiClient: any APIGatewayProtocol = HermesAPIClient(),
         keychain: KeychainStore = .shared,
         persistence: WorkspacePersistence = WorkspacePersistence(),
@@ -78,6 +86,7 @@ public final class WorkspaceStore {
     ) {
         self.dashboardClient = dashboardClient
         self.groupClient = groupClient ?? (dashboardClient as? any GroupChatGatewayProtocol)
+        self.modelsClient = modelsClient ?? (dashboardClient as? any DashboardModelsGatewayProtocol)
         self.apiClient = apiClient
         self.keychain = keychain
         self.persistence = persistence
@@ -220,6 +229,7 @@ public final class WorkspaceStore {
         let next = (loginVersions[accountId] ?? 0) &+ 1
         loginVersions[accountId] = next
         speechController.handleAccountChanged(accountId: accountId, currentLoginVersion: next)
+        gatewaySettingsCache.invalidateAccount(accountId, newLoginVersion: next)
         return next
     }
 
@@ -2027,6 +2037,137 @@ public final class WorkspaceStore {
             }
         }
         return (synced, skipped, failed)
+    }
+
+    // MARK: - Models & Providers Shared Helpers (Phase 6A)
+
+    public func loadModelCatalog(for bot: BotProfile, forceRefresh: Bool = false) async throws -> ModelCatalog {
+        guard let acc = account(for: bot), acc.authMode == .dashboard, let client = modelsClient else {
+            throw HermesError(message: "当前 Bot 未连接 Hermes Dashboard 网关")
+        }
+        let version = currentLoginVersion(for: acc.id)
+        if !forceRefresh,
+           let cached: (value: ModelCatalog, needsRevalidate: Bool) = gatewaySettingsCache.read(
+               accountId: acc.id,
+               section: .models,
+               loginVersion: version
+           ) {
+            if cached.needsRevalidate {
+                Task { [weak self] in
+                    _ = try? await self?.loadModelCatalog(for: bot, forceRefresh: true)
+                }
+            }
+            return cached.value
+        }
+        let fence = gatewaySettingsCache.beginRead(accountId: acc.id, section: .models, loginVersion: version)
+        let catalog = try await client.getModelCatalog(
+            accountId: acc.id,
+            baseURL: acc.baseURL,
+            profile: bot.profileName,
+            proxy: acc.proxy
+        )
+        gatewaySettingsCache.commitRead(catalog, fence: fence)
+        return catalog
+    }
+
+    public func loadAccountQuotaOverview(for bot: BotProfile, forceRefresh: Bool = false) async throws -> AccountQuotaOverview {
+        guard let acc = account(for: bot), acc.authMode == .dashboard, let client = modelsClient else {
+            return AccountQuotaOverview(profileProvider: nil, providers: [], providersFailed: true)
+        }
+        let version = currentLoginVersion(for: acc.id)
+        if !forceRefresh,
+           let cached: (value: AccountQuotaOverview, needsRevalidate: Bool) = gatewaySettingsCache.read(
+               accountId: acc.id,
+               section: .quotaOverview,
+               loginVersion: version
+           ) {
+            return cached.value
+        }
+        let fence = gatewaySettingsCache.beginRead(accountId: acc.id, section: .quotaOverview, loginVersion: version)
+        let overview = try await client.getAccountQuotaOverview(
+            accountId: acc.id,
+            baseURL: acc.baseURL,
+            profile: bot.profileName,
+            proxy: acc.proxy
+        )
+        gatewaySettingsCache.commitRead(overview, fence: fence)
+        return overview
+    }
+
+    public func switchSessionModel(botId: String, model: String, provider: String?) async throws {
+        guard let idx = bots.firstIndex(where: { $0.id == botId }),
+              let acc = account(for: bots[idx]),
+              acc.authMode == .dashboard,
+              let client = modelsClient else {
+            throw HermesError(message: "当前 Bot 不支持切换会话模型")
+        }
+        let bot = bots[idx]
+        if let sessionId = bot.activeSessionId, !sessionId.hasPrefix("draft-") {
+            try await client.setSessionModel(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: bot.profileName,
+                sessionId: sessionId,
+                model: model,
+                provider: provider,
+                proxy: acc.proxy
+            )
+        } else {
+            let result = try await client.setProfileModel(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: bot.profileName,
+                slot: "main",
+                task: nil,
+                provider: provider ?? bot.provider ?? "auto",
+                model: model,
+                reasoningEffort: nil,
+                clearReasoningEffort: false,
+                confirmed: false,
+                proxy: acc.proxy
+            )
+            if !result.applied {
+                throw HermesError(message: result.warning ?? "网关要求确认模型变更，请在网关配置中确认")
+            }
+            gatewaySettingsCache.invalidate(accountId: acc.id, section: .models)
+        }
+        var nextState = sessionModelByBot[botId] ?? SessionModelState(model: model, provider: provider ?? "")
+        nextState.model = model
+        if let provider { nextState.provider = provider }
+        sessionModelByBot[botId] = nextState
+        bots[idx].model = model
+        if let provider { bots[idx].provider = provider }
+        scheduleSave()
+    }
+
+    public func switchSessionReasoningEffort(botId: String, effort: ReasoningEffort) async throws {
+        guard let bot = bots.first(where: { $0.id == botId }),
+              let acc = account(for: bot),
+              acc.authMode == .dashboard,
+              let client = modelsClient else {
+            throw HermesError(message: "当前 Bot 不支持切换推理强度")
+        }
+        if let sessionId = bot.activeSessionId, !sessionId.hasPrefix("draft-") {
+            try await client.setSessionReasoningEffort(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: bot.profileName,
+                sessionId: sessionId,
+                effort: effort,
+                proxy: acc.proxy
+            )
+        } else {
+            try await client.setProfileReasoningEffort(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: bot.profileName,
+                effort: effort,
+                proxy: acc.proxy
+            )
+        }
+        var state = sessionModelByBot[botId] ?? SessionModelState(model: bot.model ?? "", provider: bot.provider ?? "")
+        state.reasoningEffort = effort
+        sessionModelByBot[botId] = state
     }
 
     private func markAuthExpired(accountId: String, message: String) {

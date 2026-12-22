@@ -1628,7 +1628,190 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
 
     // MARK: - Helpers
 
-    private func jsonRequest(
+    internal func dashboardRequest(
+        accountId: String,
+        baseURL: String,
+        path: String,
+        method: String = "GET",
+        body: [String: Any]? = nil,
+        timeoutSeconds: TimeInterval = 30,
+        proxy: ProxyConfig = ProxyConfig(),
+        redactSecrets extraSecrets: [String] = []
+    ) async throws -> [String: Any] {
+        let verifiedBase = try HermesValidation.normalizeDashboardURL(baseURL)
+        do {
+            return try await withFreshAuth(accountId: accountId, baseURL: verifiedBase, proxy: proxy) { token in
+                let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: timeoutSeconds)
+                defer { session.invalidateAndCancel() }
+                return try await jsonRequest(
+                    session: session,
+                    url: "\(verifiedBase)\(path)",
+                    method: method,
+                    headers: ["Authorization": "Bearer \(token)"],
+                    body: body
+                )
+            }
+        } catch let err as HermesError {
+            throw Self.scrubbedError(err, extraSecrets: extraSecrets)
+        } catch {
+            throw HermesError(message: Self.scrubSecrets(error.localizedDescription, extraSecrets: extraSecrets))
+        }
+    }
+
+    internal func dashboardRequestAny(
+        accountId: String,
+        baseURL: String,
+        path: String,
+        method: String = "GET",
+        body: [String: Any]? = nil,
+        timeoutSeconds: TimeInterval = 30,
+        proxy: ProxyConfig = ProxyConfig(),
+        redactSecrets extraSecrets: [String] = []
+    ) async throws -> Any {
+        let verifiedBase = try HermesValidation.normalizeDashboardURL(baseURL)
+        do {
+            return try await withFreshAuth(accountId: accountId, baseURL: verifiedBase, proxy: proxy) { token in
+                let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: timeoutSeconds)
+                defer { session.invalidateAndCancel() }
+                return try await jsonAnyRequest(
+                    session: session,
+                    url: "\(verifiedBase)\(path)",
+                    method: method,
+                    headers: ["Authorization": "Bearer \(token)"],
+                    body: body
+                )
+            }
+        } catch let err as HermesError {
+            throw Self.scrubbedError(err, extraSecrets: extraSecrets)
+        } catch {
+            throw HermesError(message: Self.scrubSecrets(error.localizedDescription, extraSecrets: extraSecrets))
+        }
+    }
+
+    internal func dashboardBinaryRequest(
+        accountId: String,
+        baseURL: String,
+        path: String,
+        method: String = "GET",
+        timeoutSeconds: TimeInterval = 60,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> (data: Data, contentType: String?, suggestedFilename: String?) {
+        let verifiedBase = try HermesValidation.normalizeDashboardURL(baseURL)
+        return try await withFreshAuth(accountId: accountId, baseURL: verifiedBase, proxy: proxy) { token in
+            let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: timeoutSeconds)
+            defer { session.invalidateAndCancel() }
+            guard let url = URL(string: "\(verifiedBase)\(path)") else {
+                throw HermesError(message: "请求地址无效")
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = method
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await session.data(for: request)
+            let http = response as? HTTPURLResponse
+            let status = http?.statusCode ?? 0
+            if status == 401 || status == 403 {
+                throw HermesError(
+                    message: status == 401 ? "Hermes 验证失败或登录已过期，请重新登录" : "没有权限执行该操作 (HTTP 403)",
+                    statusCode: status,
+                    isAuthExpired: status == 401
+                )
+            }
+            guard (200..<300).contains(status) else {
+                throw HermesError(message: "下载失败 (HTTP \(status))", statusCode: status)
+            }
+            let contentType = http?.value(forHTTPHeaderField: "Content-Type")
+            let disposition = http?.value(forHTTPHeaderField: "Content-Disposition")
+            let suggested = disposition.flatMap { Self.extractDispositionFilename($0) }
+            return (data, contentType, suggested)
+        }
+    }
+
+    private static func extractDispositionFilename(_ header: String) -> String? {
+        if let range = header.range(of: #"filename\*?=(?:UTF-8'')?\"?([^\";]+)\"?"#, options: [.regularExpression, .caseInsensitive]) {
+            let match = String(header[range])
+            if let eq = match.firstIndex(of: "=") {
+                let raw = String(match[match.index(after: eq)...])
+                    .replacingOccurrences(of: "UTF-8''", with: "", options: .caseInsensitive)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+                return raw.removingPercentEncoding ?? raw
+            }
+        }
+        return nil
+    }
+
+    internal static func scrubSecrets(_ text: String, extraSecrets: [String] = []) -> String {
+        var result = HermesValidation.redactSecrets(text)
+        for secret in extraSecrets {
+            let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 3 {
+                result = result.replacingOccurrences(of: trimmed, with: "[REDACTED]")
+            }
+        }
+        return result
+    }
+
+    internal static func scrubbedError(_ error: HermesError, extraSecrets: [String] = []) -> HermesError {
+        HermesError(
+            message: scrubSecrets(error.message, extraSecrets: extraSecrets),
+            statusCode: error.statusCode,
+            code: error.code,
+            isAuthExpired: error.isAuthExpired,
+            detail: error.detail.map { scrubSecrets($0, extraSecrets: extraSecrets) },
+            revision: error.revision,
+            executionGeneration: error.executionGeneration
+        )
+    }
+
+    internal static func profileQuery(_ profile: String, extra: [URLQueryItem] = []) -> String {
+        var comps = URLComponents()
+        var items = [URLQueryItem(name: "profile", value: profile.isEmpty ? "default" : profile)]
+        items.append(contentsOf: extra)
+        comps.queryItems = items
+        return comps.percentEncodedQuery ?? "profile=default"
+    }
+
+    internal func jsonAnyRequest(
+        session: URLSession,
+        url urlString: String,
+        method: String,
+        headers: [String: String] = [:],
+        body: [String: Any]? = nil
+    ) async throws -> Any {
+        guard let url = URL(string: urlString) else {
+            throw HermesError(message: "请求地址无效")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        for (k, v) in headers {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let rawObj = try? JSONSerialization.jsonObject(with: data)
+        let parsed = rawObj as? [String: Any] ?? [:]
+        if status == 401 || status == 403 {
+            let msg = JSONHelper.str(parsed["detail"] ?? parsed["error"] ?? parsed["message"])
+            throw HermesError(
+                message: msg.isEmpty
+                    ? (status == 401 ? "Hermes 验证失败或登录已过期，请重新登录" : "没有权限执行该 Hermes Dashboard 操作 (HTTP 403)")
+                    : msg,
+                statusCode: status,
+                isAuthExpired: status == 401
+            )
+        }
+        guard (200..<300).contains(status) else {
+            let msg = JSONHelper.str(parsed["detail"] ?? parsed["error"] ?? parsed["message"])
+            throw HermesError(message: msg.isEmpty ? "Hermes Dashboard 请求失败 (HTTP \(status))" : msg, statusCode: status)
+        }
+        return rawObj ?? [String: Any]()
+    }
+
+    internal func jsonRequest(
         session: URLSession,
         url urlString: String,
         method: String,
