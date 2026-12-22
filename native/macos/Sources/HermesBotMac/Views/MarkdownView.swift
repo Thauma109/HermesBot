@@ -41,8 +41,8 @@ public struct HermesMarkdownView: View {
 
                 case .paragraph(_, let content):
                     inlineMarkdown(content)
-                        .font(.system(size: 13.5))
-                        .lineSpacing(4)
+                        .font(.system(size: 14.5))
+                        .lineSpacing(3.5)
                         .textSelection(.enabled)
 
                 case .codeBlock(_, let language, let code, let isClosed):
@@ -86,8 +86,8 @@ public struct HermesMarkdownView: View {
                                     .foregroundStyle(isUserBubble ? Color.white.opacity(0.85) : Color.secondary)
                                     .frame(minWidth: ordered ? 18 : 10, alignment: .trailing)
                                 inlineMarkdown(item)
-                                    .font(.system(size: 13.5))
-                                    .lineSpacing(2)
+                                    .font(.system(size: 14.5))
+                                    .lineSpacing(3)
                                     .textSelection(.enabled)
                             }
                         }
@@ -227,13 +227,14 @@ private struct CodeBlockCard: View {
     let code: String
     let isUserBubble: Bool
     @State private var copied = false
+    @State private var copyHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language.isEmpty ? "code" : language)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(HermesTheme.inkMuted)
                 Spacer()
                 Button {
                     NSPasteboard.general.clearContents()
@@ -244,10 +245,15 @@ private struct CodeBlockCard: View {
                     }
                 } label: {
                     Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(copied ? HermesTheme.statusOnline : (copyHovered ? HermesTheme.ink : HermesTheme.inkMuted))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(copyHovered ? HermesTheme.hover : Color.clear, in: RoundedRectangle(cornerRadius: 5))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HermesPressButtonStyle(pressedScale: 0.94))
+                .onHover { copyHovered = $0 }
+                .hermesPointerCursor()
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)

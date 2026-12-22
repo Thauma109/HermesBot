@@ -36,6 +36,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var busySendMode: BusySendMode
     public var intelligentUIEnabled: Bool
     public var intelligentUIHtmlSandboxEnabled: Bool
+    public var pinnedBotId: String?
 
     public init(
         language: AppLanguage = .system,
@@ -45,7 +46,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         showToolProgressInInspector: Bool = true,
         busySendMode: BusySendMode = .queue,
         intelligentUIEnabled: Bool = true,
-        intelligentUIHtmlSandboxEnabled: Bool = true
+        intelligentUIHtmlSandboxEnabled: Bool = true,
+        pinnedBotId: String? = nil
     ) {
         self.language = language
         self.bubbleStyle = bubbleStyle
@@ -55,11 +57,12 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.busySendMode = busySendMode
         self.intelligentUIEnabled = intelligentUIEnabled
         self.intelligentUIHtmlSandboxEnabled = intelligentUIHtmlSandboxEnabled
+        self.pinnedBotId = pinnedBotId
     }
 
     private enum CodingKeys: String, CodingKey {
         case language, bubbleStyle, smoothStreaming, sendOnEnter, showToolProgressInInspector, busySendMode
-        case intelligentUIEnabled, intelligentUIHtmlSandboxEnabled
+        case intelligentUIEnabled, intelligentUIHtmlSandboxEnabled, pinnedBotId
     }
 
     public init(from decoder: Decoder) throws {
@@ -72,6 +75,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.busySendMode = try c.decodeIfPresent(BusySendMode.self, forKey: .busySendMode) ?? .queue
         self.intelligentUIEnabled = try c.decodeIfPresent(Bool.self, forKey: .intelligentUIEnabled) ?? true
         self.intelligentUIHtmlSandboxEnabled = try c.decodeIfPresent(Bool.self, forKey: .intelligentUIHtmlSandboxEnabled) ?? true
+        self.pinnedBotId = try c.decodeIfPresent(String.self, forKey: .pinnedBotId)
     }
 }
 

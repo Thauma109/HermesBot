@@ -4,7 +4,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// 1:1 native macOS replica of Electron `ChatArea.tsx`, `ChatHeader.tsx`,
-/// `MessageList.tsx`, `MessageBubble.tsx`, and `Composer.tsx`.
+/// `MessageList.tsx`, `MessageBubble.tsx`, and `Composer.tsx` with full
+/// hover, tap-spring press physics, pointer cursors, focus ring, and thinking shimmer.
 public struct ChatView: View {
     @Bindable var store: WorkspaceStore
     let bot: BotProfile
@@ -22,6 +23,8 @@ public struct ChatView: View {
     @State private var isNearBottom: Bool = true
     @State private var composerHeight: CGFloat = 34
     @State private var composerFocusTrigger: Int = 0
+    @State private var isComposerHovered: Bool = false
+    @State private var isComposerFocused: Bool = false
     @State private var isDropTargeted: Bool = false
     @State private var capsuleHovered: Bool = false
 
@@ -80,10 +83,8 @@ public struct ChatView: View {
     public var body: some View {
         let l = store.l10n
         VStack(spacing: 0) {
-            // Frameless ChatHeader (1:1 parity with ChatHeader.tsx)
             chatHeader(l: l)
 
-            // Optional error banner
             if let error = store.bannerError, !error.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -93,17 +94,12 @@ public struct ChatView: View {
                         .foregroundStyle(HermesTheme.ink)
                         .lineLimit(2)
                     Spacer()
-                    Button {
+                    HermesQuietIconButton(systemName: "xmark", help: l.t("关闭提示", "Dismiss"), size: 24, iconSize: 10.5) {
                         store.bannerError = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(HermesTheme.inkMuted)
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .padding(.vertical, 7)
                 .background(HermesTheme.statusAttention.opacity(0.11))
             }
 
@@ -111,7 +107,6 @@ public struct ChatView: View {
                 SubagentProgressBanner(subagents: subagents, l10n: l)
             }
 
-            // Message feed or empty/syncing state
             ZStack(alignment: .top) {
                 if messages.isEmpty && isSyncingCurrentSession {
                     syncingEmptyState(l: l)
@@ -121,7 +116,6 @@ public struct ChatView: View {
                     messageFeed(l: l)
                 }
 
-                // Subtle floating syncing pill (mirrors ChatHeader.tsx:310-322)
                 if !messages.isEmpty && isSyncingCurrentSession && !isStreaming {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini).scaleEffect(0.72)
@@ -140,7 +134,6 @@ public struct ChatView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Floating Pill Composer (1:1 parity with Composer.tsx)
             composerArea(l: l)
         }
         .background(HermesTheme.main)
@@ -155,8 +148,7 @@ public struct ChatView: View {
                                 .font(.system(size: 28))
                                 .foregroundStyle(.white)
                                 .frame(width: 56, height: 56)
-                                .background(HermesTheme.accent600)
-                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .background(HermesTheme.accent600, in: RoundedRectangle(cornerRadius: 16))
                             Text(l.t("松开以添加附件", "Release to add attachments"))
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(HermesTheme.ink)
@@ -197,93 +189,96 @@ public struct ChatView: View {
         }
     }
 
-    // MARK: - Centered Floating Capsule ChatHeader (ChatHeader.tsx 1:1)
+    // MARK: - Centered Floating Capsule ChatHeader (54pt height aligned with Sidebar)
 
     @ViewBuilder
     private func chatHeader(l: L10n) -> some View {
+        let isPinned = store.preferences.pinnedBotId == bot.id
         ZStack {
-            // Draggable window titlebar region
             WindowDragArea()
 
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 Spacer(minLength: 0)
 
-                // Right quiet icon actions (Share + ··· Session Actions)
-                HStack(spacing: 4) {
-                    if !messages.isEmpty {
-                        QuietIconButton(systemName: "square.and.arrow.up", help: l.t("共享 / 导出对话", "Share / Export conversation")) {
-                            showExportSheet = true
+                if !messages.isEmpty {
+                    HermesQuietIconButton(
+                        systemName: "square.and.arrow.up",
+                        help: l.t("共享 / 导出对话 (⌘⇧E)", "Share / Export conversation (⌘⇧E)")
+                    ) {
+                        showExportSheet = true
+                    }
+                }
+
+                HermesHoverMenuButton(
+                    systemName: "ellipsis",
+                    help: l.t("会话操作", "Session actions"),
+                    style: .quiet(size: 32, iconSize: 14)
+                ) {
+                    Button {
+                        store.createNewSession(for: bot.id)
+                        composerFocusTrigger += 1
+                    } label: {
+                        Label(l.t("开启新对话", "New conversation"), systemImage: "square.and.pencil")
+                    }
+                    .disabled(store.sessionCreationBlockedReason(for: bot.id) != nil)
+
+                    if account?.authMode == .dashboard && bot.activeSessionId != nil {
+                        Button {
+                            Task { await store.openMainChat(for: bot.id) }
+                        } label: {
+                            Label(l.t("返回主对话", "Return to main chat"), systemImage: "bubble.left.and.bubble.right")
                         }
                     }
 
-                    Menu {
-                        Button {
-                            store.createNewSession(for: bot.id)
-                            composerFocusTrigger += 1
-                        } label: {
-                            Label(l.t("开启新对话", "New conversation"), systemImage: "square.and.pencil")
-                        }
-                        .disabled(store.sessionCreationBlockedReason(for: bot.id) != nil)
+                    Button {
+                        Task { await store.refreshSessions(for: bot, refreshActiveMessages: true) }
+                    } label: {
+                        Label(l.t("同步对话", "Sync conversation"), systemImage: "arrow.clockwise")
+                    }
 
-                        if account?.authMode == .dashboard && bot.activeSessionId != nil {
-                            Button {
-                                Task { await store.openMainChat(for: bot.id) }
-                            } label: {
-                                Label(l.t("返回主对话", "Return to main chat"), systemImage: "bubble.left.and.bubble.right")
-                            }
-                        }
+                    Button {
+                        store.togglePinBot(bot.id)
+                    } label: {
+                        Label(
+                            isPinned ? l.t("取消侧栏置顶", "Unpin from sidebar") : l.t("置顶到侧栏", "Pin to sidebar"),
+                            systemImage: isPinned ? "pin.slash" : "pin"
+                        )
+                    }
 
-                        Button {
-                            Task { await store.refreshSessions(for: bot, refreshActiveMessages: true) }
-                        } label: {
-                            Label(l.t("同步对话", "Sync conversation"), systemImage: "arrow.clockwise")
-                        }
-
-                        if account?.authMode == .dashboard {
-                            Divider()
-                            Button {
-                                showModelPicker = true
-                            } label: {
-                                Label(l.t("切换模型与推理强度…", "Switch model & reasoning…"), systemImage: "cpu")
-                            }
-                            Button {
-                                NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: bot.id)
-                            } label: {
-                                Label(l.t("网关配置…", "Gateway settings…"), systemImage: "slider.horizontal.3")
-                            }
-                        }
-
+                    if account?.authMode == .dashboard {
                         Divider()
-
                         Button {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                inspectorPresented.toggle()
-                            }
+                            showModelPicker = true
                         } label: {
-                            Label(
-                                inspectorPresented ? l.t("隐藏详情 (⌘I)", "Hide details (⌘I)") : l.t("显示详情 (⌘I)", "Show details (⌘I)"),
-                                systemImage: "sidebar.right"
-                            )
+                            Label(l.t("切换模型与推理强度…", "Switch model & reasoning…"), systemImage: "cpu")
+                        }
+                        Button {
+                            NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: bot.id)
+                        } label: {
+                            Label(l.t("网关配置…", "Gateway settings…"), systemImage: "slider.horizontal.3")
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            inspectorPresented.toggle()
                         }
                     } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(HermesTheme.inkSecondary)
-                            .frame(width: 30, height: 30)
-                            .contentShape(Circle())
+                        Label(
+                            inspectorPresented ? l.t("隐藏详情 (⌘I)", "Hide details (⌘I)") : l.t("显示详情 (⌘I)", "Show details (⌘I)"),
+                            systemImage: "sidebar.right"
+                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .popover(isPresented: $showModelPicker, arrowEdge: .bottom) {
-                        SessionModelPickerPopover(store: store, bot: bot)
-                    }
-                    .help(l.t("会话操作", "Session actions"))
                 }
-                .padding(.trailing, 12)
+                .popover(isPresented: $showModelPicker, arrowEdge: .bottom) {
+                    SessionModelPickerPopover(store: store, bot: bot)
+                }
             }
+            .padding(.trailing, 12)
 
-            // Centered Floating Bot Capsule (h-10 rounded-full bg-composer ring-ink/10 shadow-float)
+            // Centered Floating Bot Capsule
             Button {
                 withAnimation(.easeOut(duration: 0.16)) {
                     inspectorPresented.toggle()
@@ -301,7 +296,7 @@ public struct ChatView: View {
                         Circle()
                             .fill(botStatusColor)
                             .frame(width: 8, height: 8)
-                            .overlay(Circle().stroke(HermesTheme.composer, lineWidth: 1.5))
+                            .overlay(Circle().stroke(capsuleHovered ? HermesTheme.composerHover : HermesTheme.composer, lineWidth: 1.5))
                             .offset(x: 1, y: 1)
                     }
 
@@ -326,13 +321,14 @@ public struct ChatView: View {
                 .background(capsuleHovered ? HermesTheme.composerHover : HermesTheme.composer, in: Capsule())
                 .overlay(Capsule().stroke(HermesTheme.ring, lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+                .animation(.easeOut(duration: 0.12), value: capsuleHovered)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HermesPressButtonStyle(pressedScale: 0.96))
             .onHover { capsuleHovered = $0 }
+            .hermesPointerCursor()
             .help(l.t("点击展开或收起右侧详情 (⌘I)", "Click to toggle details panel (⌘I)"))
         }
         .frame(height: HermesTheme.headerHeight)
-        .padding(.top, 4)
         .background(
             LinearGradient(
                 colors: [HermesTheme.main, HermesTheme.main.opacity(0.9), HermesTheme.main.opacity(0.0)],
@@ -360,7 +356,7 @@ public struct ChatView: View {
         return nil
     }
 
-    // MARK: - Message Feed (Grouped Runs + Smart Scroll)
+    // MARK: - Message Feed
 
     private func isSameRun(_ a: ChatMessage?, _ b: ChatMessage?) -> Bool {
         guard let a, let b else { return false }
@@ -379,26 +375,21 @@ public struct ChatView: View {
                             if pagination?.hasMore == true {
                                 HStack {
                                     Spacer()
-                                    Button {
+                                    HermesSurfaceButton(variant: .surface, height: 28, disabled: isLoadingEarlier) {
                                         Task { await store.loadEarlierMessages(botId: bot.id) }
                                     } label: {
                                         if isLoadingEarlier {
                                             HStack(spacing: 6) {
                                                 ProgressView().controlSize(.mini)
                                                 Text(l.t("正在加载更早历史…", "Loading earlier messages…"))
+                                                    .font(.system(size: 12))
                                             }
                                         } else {
                                             Text(l.t("加载更早历史", "Load earlier messages"))
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(HermesTheme.inkSecondary)
                                         }
                                     }
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(HermesTheme.inkSecondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 5)
-                                    .background(HermesTheme.surface, in: Capsule())
-                                    .overlay(Capsule().stroke(HermesTheme.line, lineWidth: 0.5))
-                                    .buttonStyle(.plain)
-                                    .disabled(isLoadingEarlier)
                                     Spacer()
                                 }
                                 .padding(.bottom, 12)
@@ -458,7 +449,6 @@ public struct ChatView: View {
                                 .id(message.id)
                             }
 
-                            // Inline approval & clarify cards
                             ForEach(pendingApprovals) { approval in
                                 ApprovalCardView(approval: approval, l10n: l) { decision in
                                     Task { await store.respondToApproval(botId: bot.id, approval: approval, decision: decision) }
@@ -510,26 +500,18 @@ public struct ChatView: View {
                     }
                 }
 
-                // Floating Jump-to-Latest circular button (matches MessageList.tsx)
                 if !isNearBottom {
-                    Button {
+                    HermesRoundFloatingIconButton(
+                        systemName: "arrow.down",
+                        help: l.t("回到底部", "Jump to bottom")
+                    ) {
                         isNearBottom = true
                         withAnimation(.easeOut(duration: 0.2)) {
                             proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                         }
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(HermesTheme.ink)
-                            .frame(width: 32, height: 32)
-                            .background(HermesTheme.composer, in: Circle())
-                            .overlay(Circle().stroke(HermesTheme.ring, lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
                     }
-                    .buttonStyle(.plain)
                     .padding(.trailing, showTimelineRail && timelineAnchors.count >= 2 ? 30 : 20)
                     .padding(.bottom, 12)
-                    .help(l.t("回到底部", "Jump to bottom"))
                     .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
@@ -574,7 +556,7 @@ public struct ChatView: View {
         }
     }
 
-    // MARK: - Empty & Syncing States (ConversationIntro 1:1)
+    // MARK: - Empty & Syncing States
 
     @ViewBuilder
     private func syncingEmptyState(l: L10n) -> some View {
@@ -587,12 +569,7 @@ public struct ChatView: View {
                 animated: true,
                 followCursor: false
             )
-            HStack(spacing: 7) {
-                ProgressView().controlSize(.small)
-                Text(l.t("正在同步会话历史…", "Syncing conversation history…"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(HermesTheme.inkMuted)
-            }
+            HermesThinkingShimmerView(customLabel: l.t("正在同步会话历史…", "Syncing conversation history…"), l10n: l)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -619,7 +596,8 @@ public struct ChatView: View {
                         followCursor: true
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HermesPressButtonStyle(pressedScale: 0.94))
+                .hermesPointerCursor()
                 .help(l.t("点击更换造型与配色", "Customize avatar"))
 
                 Text(bot.title)
@@ -629,19 +607,12 @@ public struct ChatView: View {
 
             HStack(spacing: 8) {
                 ForEach(starters, id: \.self) { prompt in
-                    Button {
+                    HermesSurfaceButton(variant: .surface, height: 32, cornerRadius: 9) {
                         store.sendMessage(botId: bot.id, rawText: prompt)
                     } label: {
                         Text(prompt)
                             .font(.system(size: 13))
-                            .foregroundStyle(HermesTheme.ink)
-                            .padding(.horizontal, 12)
-                            .frame(height: 32)
-                            .background(HermesTheme.surface.opacity(0.92), in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(HermesTheme.line, lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.04), radius: 2, y: 1)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             Spacer()
@@ -651,33 +622,28 @@ public struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Floating Pill Composer (Composer.tsx 1:1)
+    // MARK: - Floating Pill Composer (Composer.tsx 1:1 with Hover & Focus Ring)
 
     @ViewBuilder
     private func composerArea(l: L10n) -> some View {
         let shellRadius: CGFloat = composerExpanded ? 18 : 22
+        let composerActiveBorder = isComposerHovered || isComposerFocused
+
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 let runningProcs = backgroundProcesses.filter { $0.status.lowercased() == "running" }
                 if !runningProcs.isEmpty {
-                    Button {
+                    HermesSurfaceButton(variant: .surface, height: 26) {
                         showBackgroundProcesses = true
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "terminal")
-                                .font(.system(size: 11))
+                            Image(systemName: "terminal").font(.system(size: 11))
                             Text(l.t("后台脚本运行中 · \(runningProcs.count)", "Background scripts running · \(runningProcs.count)"))
                                 .font(.system(size: 11.5))
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10))
+                            Image(systemName: "chevron.right").font(.system(size: 9.5))
                         }
                         .foregroundStyle(HermesTheme.inkSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(HermesTheme.composer, in: Capsule())
-                        .overlay(Capsule().stroke(HermesTheme.line, lineWidth: 0.5))
                     }
-                    .buttonStyle(.plain)
                 }
 
                 if !queuedSends.isEmpty {
@@ -698,17 +664,12 @@ public struct ChatView: View {
                                     .foregroundStyle(HermesTheme.ink)
                                     .lineLimit(1)
                                 Spacer()
-                                Button {
+                                HermesQuietIconButton(systemName: "xmark", help: l.t("取消排队", "Remove from queue"), size: 22, iconSize: 10) {
                                     store.cancelQueuedSend(botId: bot.id, itemId: item.id)
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(HermesTheme.inkMuted)
                                 }
-                                .buttonStyle(.plain)
                             }
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .padding(.vertical, 4)
                             .background(HermesTheme.sunken.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
@@ -780,12 +741,9 @@ public struct ChatView: View {
                                 store.retryCachedVoiceTranscription()
                             }
                             .controlSize(.small)
-                            Button {
+                            HermesQuietIconButton(systemName: "xmark", help: l.t("关闭", "Dismiss"), size: 22, iconSize: 10) {
                                 store.voiceController.cachedRetryWAVData = nil
-                            } label: {
-                                Image(systemName: "xmark")
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 12)
@@ -793,7 +751,7 @@ public struct ChatView: View {
                     .background(HermesTheme.accentSoft, in: RoundedRectangle(cornerRadius: 10))
                 }
 
-                // Floating pill shell (bg-composer rounded-[22px] / rounded-[18px] ring-ink/10 shadow-composer)
+                // Floating Pill Shell with live Hover & Focus Ring
                 VStack(alignment: .leading, spacing: 6) {
                     if let quote = pendingQuote {
                         HStack(spacing: 8) {
@@ -805,17 +763,12 @@ public struct ChatView: View {
                                 .foregroundStyle(HermesTheme.inkSecondary)
                                 .lineLimit(2)
                             Spacer()
-                            Button {
+                            HermesQuietIconButton(systemName: "xmark", help: l.t("取消引用", "Clear quote"), size: 22, iconSize: 10) {
                                 pendingQuote = nil
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(HermesTheme.inkMuted)
                             }
-                            .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5)
                         .background(HermesTheme.sunken.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
                     }
 
@@ -834,8 +787,12 @@ public struct ChatView: View {
                     }
 
                     HStack(alignment: .bottom, spacing: 6) {
-                        // Left `+` Session Commands menu (mirrors HermesSessionCommands.tsx)
-                        Menu {
+                        // Left `+` Session Commands menu with real hover halo
+                        HermesHoverMenuButton(
+                            systemName: "plus",
+                            help: l.t("添加附件或会话命令", "Attachments & session commands"),
+                            style: .quiet(size: 30, iconSize: 15)
+                        ) {
                             Button {
                                 pickAttachments()
                             } label: {
@@ -870,17 +827,7 @@ public struct ChatView: View {
                             } label: {
                                 Label(l.t("同步当前会话", "Sync conversation"), systemImage: "arrow.clockwise")
                             }
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(HermesTheme.inkSecondary)
-                                .frame(width: 30, height: 30)
-                                .background(HermesTheme.hover, in: Circle())
                         }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help(l.t("添加附件或会话命令", "Attachments & session commands"))
 
                         ZStack(alignment: .topLeading) {
                             if currentDraftText.isEmpty {
@@ -899,6 +846,9 @@ public struct ChatView: View {
                                 sendOnEnter: store.preferences.sendOnEnter,
                                 focusTrigger: composerFocusTrigger,
                                 dynamicHeight: $composerHeight,
+                                onFocusChange: { focused in
+                                    isComposerFocused = focused
+                                },
                                 onSubmit: { submitDraft() },
                                 onPasteAttachments: { items in
                                     pendingAttachments.append(contentsOf: items)
@@ -908,61 +858,49 @@ public struct ChatView: View {
                         }
 
                         if account?.authMode == .dashboard {
-                            Button {
+                            HermesQuietIconButton(
+                                systemName: store.voiceController.isRecording ? "mic.fill" : "mic",
+                                help: store.voiceController.isRecording ? l.t("停止录音并转写", "Stop & transcribe") : l.t("语音输入", "Voice input"),
+                                size: 30,
+                                iconSize: 14,
+                                tint: store.voiceController.isRecording ? HermesTheme.statusError : nil,
+                                active: store.voiceController.isRecording
+                            ) {
                                 store.toggleVoiceInput(botId: bot.id) { text in
                                     let existing = store.draftText(for: bot)
                                     store.setDraftText(existing.isEmpty ? text : "\(existing) \(text)", for: bot)
                                 }
-                            } label: {
-                                Image(systemName: store.voiceController.isRecording ? "mic.fill" : "mic")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(store.voiceController.isRecording ? HermesTheme.statusError : HermesTheme.inkSecondary)
-                                    .frame(width: 30, height: 30)
-                                    .contentShape(Circle())
                             }
-                            .buttonStyle(.plain)
-                            .help(store.voiceController.isRecording ? l.t("停止录音并转写", "Stop & transcribe") : l.t("语音输入", "Voice input"))
                         }
 
-                        // Signature circular ink send/stop button (.composer-action)
                         if isStreaming {
                             if canSend {
-                                Button {
+                                HermesComposerActionButton(
+                                    systemName: store.preferences.busySendMode == .stopAndSend ? "arrow.clockwise" : "arrow.up",
+                                    iconSize: 13.5,
+                                    enabled: true,
+                                    help: busySendTooltip(l: l)
+                                ) {
                                     submitDraft()
-                                } label: {
-                                    Image(systemName: store.preferences.busySendMode == .stopAndSend ? "arrow.clockwise" : "arrow.up")
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(HermesTheme.main)
-                                        .frame(width: 30, height: 30)
-                                        .background(HermesTheme.ink, in: Circle())
                                 }
-                                .buttonStyle(.plain)
-                                .help(busySendTooltip(l: l))
                             }
-                            Button {
+                            HermesComposerActionButton(
+                                systemName: "stop.fill",
+                                iconSize: 10.5,
+                                enabled: true,
+                                help: l.t("停止回复", "Stop reply")
+                            ) {
                                 store.stopGeneration(botId: bot.id)
-                            } label: {
-                                Image(systemName: "stop.fill")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(HermesTheme.main)
-                                    .frame(width: 30, height: 30)
-                                    .background(HermesTheme.ink, in: Circle())
                             }
-                            .buttonStyle(.plain)
-                            .help(l.t("停止回复", "Stop reply"))
                         } else {
-                            Button {
+                            HermesComposerActionButton(
+                                systemName: "arrow.up",
+                                iconSize: 14,
+                                enabled: canSend,
+                                help: l.t("发送消息 (⏎)", "Send message (⏎)")
+                            ) {
                                 submitDraft()
-                            } label: {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(canSend ? HermesTheme.main : HermesTheme.inkFaint)
-                                    .frame(width: 30, height: 30)
-                                    .background(canSend ? HermesTheme.ink : HermesTheme.hover, in: Circle())
                             }
-                            .buttonStyle(.plain)
-                            .disabled(!canSend)
-                            .help(l.t("发送消息 (⏎)", "Send message (⏎)"))
                         }
                     }
                 }
@@ -970,10 +908,12 @@ public struct ChatView: View {
                 .background(HermesTheme.composer, in: RoundedRectangle(cornerRadius: shellRadius, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: shellRadius, style: .continuous)
-                        .stroke(HermesTheme.ring, lineWidth: 0.5)
+                        .stroke(composerActiveBorder ? HermesTheme.ringHover : HermesTheme.ring, lineWidth: composerActiveBorder ? 0.75 : 0.5)
                 )
-                .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+                .shadow(color: .black.opacity(composerActiveBorder ? 0.08 : 0.05), radius: composerActiveBorder ? 10 : 7, y: 2)
+                .onHover { isComposerHovered = $0 }
                 .animation(.easeOut(duration: 0.16), value: shellRadius)
+                .animation(.easeOut(duration: 0.14), value: composerActiveBorder)
             }
             .frame(maxWidth: maxContentWidth)
             .padding(.horizontal, 24)
@@ -1083,10 +1023,12 @@ public struct ChatView: View {
     }
 }
 
-// MARK: - Quiet Icon Button
+// MARK: - Composer Circular Send / Stop Button (.composer-action 1:1)
 
-private struct QuietIconButton: View {
+private struct HermesComposerActionButton: View {
     let systemName: String
+    let iconSize: CGFloat
+    let enabled: Bool
     let help: String
     let action: () -> Void
     @State private var isHovered = false
@@ -1094,13 +1036,19 @@ private struct QuietIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(isHovered ? HermesTheme.ink : HermesTheme.inkSecondary)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(enabled ? HermesTheme.main : HermesTheme.inkFaint)
                 .frame(width: 30, height: 30)
-                .background(isHovered ? HermesTheme.hover : Color.clear, in: Circle())
+                .background(
+                    enabled ? (isHovered ? HermesTheme.sendHover : HermesTheme.ink) : HermesTheme.sendDisabledFill,
+                    in: Circle()
+                )
+                .animation(.easeOut(duration: 0.12), value: isHovered)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HermesPressButtonStyle(pressedScale: 0.90))
+        .disabled(!enabled)
         .onHover { isHovered = $0 }
+        .hermesPointerCursor(enabled)
         .help(help)
     }
 }
@@ -1132,20 +1080,16 @@ private struct ComposerAttachmentChip: View {
                 .foregroundStyle(HermesTheme.ink)
                 .lineLimit(1)
                 .frame(maxWidth: 140, alignment: .leading)
-            Button(action: onRemove) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(HermesTheme.inkMuted)
-            }
-            .buttonStyle(.plain)
+            HermesQuietIconButton(systemName: "xmark", help: "Remove", size: 18, iconSize: 9, action: onRemove)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.leading, 8)
+        .padding(.trailing, 5)
+        .padding(.vertical, 4)
         .background(HermesTheme.sunken.opacity(0.8), in: RoundedRectangle(cornerRadius: 9))
     }
 }
 
-// MARK: - Day Divider (matches MessageList.tsx formatDayLabel)
+// MARK: - Day Divider
 
 private struct DayDividerView: View {
     let date: Date
@@ -1164,7 +1108,7 @@ private struct DayDividerView: View {
     }
 }
 
-// MARK: - 1:1 Electron MessageBubble (Grouped Runs, #1C1C1C User / #EFEFEF Assistant, Tail Corners)
+// MARK: - 1:1 Electron MessageBubble
 
 private struct MessageBubbleRow: View {
     @Bindable var store: WorkspaceStore
@@ -1240,7 +1184,6 @@ private struct MessageBubbleRow: View {
                 .frame(maxWidth: 460, alignment: isUser ? .trailing : .leading)
             }
 
-            // Collapsible reasoning & tool progress (above assistant bubble)
             if let reasoning = message.reasoning, !reasoning.isEmpty {
                 DisclosureGroup(isExpanded: $showReasoning) {
                     Text(reasoning)
@@ -1308,7 +1251,6 @@ private struct MessageBubbleRow: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(HermesTheme.line, lineWidth: 0.5))
             }
 
-            // Attachments / images
             if !message.attachments.isEmpty {
                 let images = message.attachments.filter(\.isImage)
                 let files = message.attachments.filter { !$0.isImage }
@@ -1330,7 +1272,7 @@ private struct MessageBubbleRow: View {
                 }
             }
 
-            // Main Bubble (1:1 parity with MessageBubble.tsx lines 842-886)
+            // Main Bubble
             HStack(spacing: 0) {
                 if isUser {
                     Spacer(minLength: 64)
@@ -1339,25 +1281,22 @@ private struct MessageBubbleRow: View {
                 Group {
                     if isUser {
                         if !message.text.isEmpty {
-                            HermesMarkdownView(text: message.text, isUserBubble: true)
+                            Text(message.text)
+                                .font(.system(size: 14.5))
+                                .lineSpacing(3.5)
+                                .textSelection(.enabled)
                                 .foregroundStyle(message.delivery == .failed ? HermesTheme.ink : HermesTheme.bubbleUserInk)
                                 .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
+                                .padding(.vertical, 7.5)
                                 .background(message.delivery == .failed ? HermesTheme.statusError.opacity(0.1) : userBubbleBackground, in: bubbleShape)
                                 .overlay(
                                     bubbleShape.stroke(message.delivery == .failed ? HermesTheme.statusError.opacity(0.3) : Color.clear, lineWidth: 1)
                                 )
                         }
                     } else if message.text.isEmpty && message.delivery == .streaming {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(activityText ?? l10n.t("思考中…", "Thinking…"))
-                                .font(.system(size: 13))
-                                .foregroundStyle(HermesTheme.inkMuted)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(HermesTheme.bubble, in: bubbleShape)
+                        // Electron TypingIndicator + ThinkingPhrase shimmer (NO heavy gray spinner box!)
+                        HermesThinkingShimmerView(customLabel: activityText, l10n: l10n)
+                            .padding(.horizontal, 4)
                     } else if !message.text.isEmpty {
                         StreamingRevealMarkdownView(
                             fullText: message.text,
@@ -1382,32 +1321,33 @@ private struct MessageBubbleRow: View {
                 }
             }
 
-            // Error / Retry inline notice
             if let err = message.errorDetail, !err.isEmpty {
                 HStack(spacing: 8) {
                     Label(err, systemImage: "exclamationmark.circle.fill")
                         .font(.system(size: 11.5))
                         .foregroundStyle(HermesTheme.statusErrorInk)
                     if let onRetry {
-                        Button(l10n.t("重试", "Retry")) { onRetry() }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(HermesTheme.ink)
-                            .buttonStyle(.plain)
+                        HermesSurfaceButton(variant: .secondary, height: 22) {
+                            onRetry()
+                        } label: {
+                            Text(l10n.t("重试", "Retry")).font(.system(size: 11, weight: .medium))
+                        }
                     }
                 }
                 .padding(.horizontal, 4)
             } else if let onRetry, (message.delivery == .failed || message.delivery == .noReply) {
-                Button(l10n.t("重试发送", "Retry")) { onRetry() }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(HermesTheme.statusAttentionInk)
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 4)
+                HermesSurfaceButton(variant: .secondary, height: 22) {
+                    onRetry()
+                } label: {
+                    Text(l10n.t("重试发送", "Retry")).font(.system(size: 11, weight: .medium))
+                }
+                .padding(.horizontal, 4)
             }
 
-            // Quiet footer (h-5, hover-revealed unless notice/speaking — matches MessageBubble.tsx:894-951)
+            // Quiet hover-revealed footer with real hover halos on Copy & ···
             if showFooter {
                 let footerVisible = isHovered || copied || speaking || hasDeliveryNotice
-                HStack(spacing: 8) {
+                HStack(spacing: 4) {
                     Text(message.createdAt.formatted(date: .omitted, time: .shortened))
                         .font(.system(size: 11))
                         .monospacedDigit()
@@ -1429,20 +1369,24 @@ private struct MessageBubbleRow: View {
                     }
 
                     if !message.text.isEmpty {
-                        Button {
+                        HermesQuietIconButton(
+                            systemName: copied ? "checkmark" : "doc.on.doc",
+                            help: l10n.t("复制消息", "Copy"),
+                            size: 22,
+                            iconSize: 10.5,
+                            tint: copied ? HermesTheme.statusOnline : nil
+                        ) {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(message.text, forType: .string)
                             copied = true
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
-                        } label: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(copied ? HermesTheme.statusOnline : HermesTheme.inkMuted)
                         }
-                        .buttonStyle(.plain)
-                        .help(l10n.t("复制消息", "Copy"))
 
-                        Menu {
+                        HermesHoverMenuButton(
+                            systemName: "ellipsis",
+                            help: l10n.t("更多操作", "More actions"),
+                            style: .quiet(size: 22, iconSize: 11)
+                        ) {
                             Button(l10n.t("复制消息", "Copy")) {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(message.text, forType: .string)
@@ -1459,18 +1403,11 @@ private struct MessageBubbleRow: View {
                                 Divider()
                                 Button(l10n.t("回退到此处", "Rewind here"), role: .destructive) { onRewind() }
                             }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 11))
-                                .foregroundStyle(HermesTheme.inkMuted)
                         }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
                     }
                 }
-                .padding(.horizontal, 6)
-                .frame(height: 18)
+                .padding(.horizontal, 4)
+                .frame(height: 22)
                 .opacity(footerVisible ? 1 : 0)
                 .animation(.easeOut(duration: 0.14), value: footerVisible)
             }

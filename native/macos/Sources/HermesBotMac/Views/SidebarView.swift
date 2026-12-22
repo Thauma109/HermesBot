@@ -1,22 +1,30 @@
 import HermesCore
 import SwiftUI
 
-/// 1:1 native macOS replica of Electron `Sidebar.tsx`, `BotList.tsx`, and `BotListItem.tsx`.
+/// 1:1 native macOS replica of Electron `Sidebar.tsx`, `BotList.tsx`, and `BotListItem.tsx`:
+/// - Floating 36px circular Search & Create buttons with hover/press/pointer cursor
+/// - Pinned Leader Hero Tile (`min-h-[92px]`, centered big animated face)
+/// - Hover-revealed `···` circular action button on every bot row
+/// - `bg-raised` selected state, `ink 5%` hover state, compact `88px` icon rail
+/// - Signature bottom floating `设置` capsule
 public struct SidebarView: View {
     @Bindable var store: WorkspaceStore
     let collapsed: Bool
     @Binding var showConnectSheet: Bool
     @Binding var showCreateGroupSheet: Bool
     @Binding var showCommandPalette: Bool
+    @Binding var showSettingsSheet: Bool
     @Binding var avatarEditorBot: BotProfile?
 
     @State private var collapsedGroups: Set<String> = []
-    @State private var settingsHovered: Bool = false
+
+    private var pinnedLeader: BotProfile? { store.pinnedLeaderBot }
 
     private var groupedBots: [(group: String, items: [BotProfile])] {
+        let leaderId = pinnedLeader?.id
         var order: [String] = []
         var map: [String: [BotProfile]] = [:]
-        for bot in store.bots {
+        for bot in store.bots where bot.id != leaderId {
             if map[bot.groupName] == nil {
                 order.append(bot.groupName)
             }
@@ -38,24 +46,26 @@ public struct SidebarView: View {
         }
     }
 
-    // MARK: - Expanded Sidebar (matches Sidebar.tsx:340-378)
+    // MARK: - Expanded Sidebar (Sidebar.tsx:340-378)
 
     @ViewBuilder
     private func expandedSidebar(l: L10n) -> some View {
         VStack(spacing: 0) {
-            // Draggable header (h-[54px], pl-[78px] for macOS traffic lights, Search + Create on right)
+            // Draggable header (h-[54px], pl-[78px] for traffic lights, floating 36px Search + Create pills)
             ZStack {
                 WindowDragArea()
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Spacer()
-                    SidebarRoundIconButton(systemName: "magnifyingglass", help: l.t("搜索 (⌘K)", "Search (⌘K)")) {
+                    HermesRoundFloatingIconButton(
+                        systemName: "magnifyingglass",
+                        help: l.t("搜索 (⌘K)", "Search (⌘K)")
+                    ) {
                         showCommandPalette = true
                     }
-                    createMenuButton(l: l)
+                    createMenuButton(l: l, style: .roundFloating)
                 }
                 .padding(.leading, 78)
                 .padding(.trailing, 12)
-                .padding(.top, 6)
             }
             .frame(height: HermesTheme.headerHeight)
 
@@ -75,23 +85,42 @@ public struct SidebarView: View {
                         .foregroundStyle(HermesTheme.inkMuted)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 16)
-                    Button {
+                    HermesSurfaceButton(variant: .primary, height: 32) {
                         showConnectSheet = true
                     } label: {
                         Text(l.t("连接 Hermes", "Connect Hermes"))
                             .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(HermesTheme.bubbleUserInk)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(HermesTheme.ink, in: Capsule())
                     }
-                    .buttonStyle(.plain)
                     Spacer()
                 }
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        // Group chats section (if any rooms exist)
+                        // Pinned Leader Hero Tile (mirrors BotListItem.tsx `isPinnedTile`)
+                        if let leader = pinnedLeader {
+                            let isSelected = store.selectedGroupRoomId == nil && store.selectedBotId == leader.id
+                            let acc = store.account(for: leader)
+                            let isDisconnected = acc?.signedIn == false || acc?.authExpired == true
+                            PinnedBotHeroTile(
+                                bot: leader,
+                                faceState: store.faceState(for: leader),
+                                isSelected: isSelected,
+                                isStreaming: store.streamingBotIds.contains(leader.id),
+                                isDisconnected: isDisconnected,
+                                hasPendingApproval: !(store.approvalsByBot[leader.id]?.isEmpty ?? true),
+                                l10n: l,
+                                onSelect: {
+                                    store.selectBot(leader.id)
+                                    NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
+                                },
+                                menuContent: {
+                                    botMenuItems(bot: leader, acc: acc, l: l)
+                                }
+                            )
+                            .padding(.bottom, 8)
+                        }
+
+                        // Group chats section
                         if !store.groupRooms.isEmpty {
                             SidebarSectionHeader(
                                 title: l.t("群聊", "Group Chats"),
@@ -113,7 +142,7 @@ public struct SidebarView: View {
 
                         // Bot groups
                         ForEach(groupedBots, id: \.group) { section in
-                            let showHeader = groupedBots.count > 1 || !store.groupRooms.isEmpty
+                            let showHeader = groupedBots.count > 1 || !store.groupRooms.isEmpty || pinnedLeader != nil
                             if showHeader {
                                 SidebarSectionHeader(
                                     title: section.group,
@@ -137,14 +166,15 @@ public struct SidebarView: View {
                                         activityText: store.activityTextByBot[bot.id],
                                         isDisconnected: isDisconnected,
                                         hasPendingApproval: !(store.approvalsByBot[bot.id]?.isEmpty ?? true),
-                                        l10n: l
-                                    ) {
-                                        store.selectBot(bot.id)
-                                        NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
-                                    }
-                                    .contextMenu {
-                                        botContextMenu(bot: bot, acc: acc, l: l)
-                                    }
+                                        l10n: l,
+                                        onSelect: {
+                                            store.selectBot(bot.id)
+                                            NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
+                                        },
+                                        menuContent: {
+                                            botMenuItems(bot: bot, acc: acc, l: l)
+                                        }
+                                    )
                                 }
                             }
                             Spacer().frame(height: 6)
@@ -158,7 +188,9 @@ public struct SidebarView: View {
 
             // Bottom footer: Signature floating white capsule Settings button (Sidebar.tsx:360-376)
             HStack(spacing: 8) {
-                SettingsLink {
+                HermesSurfaceButton(variant: .floatingCapsule, height: 36, fullWidth: true) {
+                    showSettingsSheet = true
+                } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "gearshape")
                             .font(.system(size: 13.5))
@@ -167,15 +199,8 @@ public struct SidebarView: View {
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(HermesTheme.ink)
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 36)
-                    .background(settingsHovered ? HermesTheme.composerHover : HermesTheme.composer, in: Capsule())
-                    .overlay(Capsule().stroke(HermesTheme.ring, lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.07), radius: 8, y: 2)
                 }
-                .buttonStyle(.plain)
-                .onHover { settingsHovered = $0 }
-                .help(l.t("偏好设置 (⌘,)", "Preferences (⌘,)"))
+                .help(l.t("设置 (⌘,)", "Settings (⌘,)"))
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -183,7 +208,7 @@ public struct SidebarView: View {
         }
     }
 
-    // MARK: - Compact 88px Icon Rail (matches Sidebar.tsx:315-338)
+    // MARK: - Compact 88px Icon Rail (Sidebar.tsx:315-338)
 
     @ViewBuilder
     private func collapsedRail(l: L10n) -> some View {
@@ -196,32 +221,18 @@ public struct SidebarView: View {
                         let isSelected = store.selectedGroupRoomId == nil && store.selectedBotId == bot.id
                         let acc = store.account(for: bot)
                         let isDisconnected = acc?.signedIn == false || acc?.authExpired == true
-                        Button {
+                        CollapsedRailBotTile(
+                            bot: bot,
+                            faceState: store.faceState(for: bot),
+                            statusColor: statusColor(for: bot, disconnected: isDisconnected),
+                            isSelected: isSelected,
+                            isDisconnected: isDisconnected
+                        ) {
                             store.selectBot(bot.id)
                             NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
-                        } label: {
-                            ZStack(alignment: .bottomTrailing) {
-                                HermesFaceView(
-                                    avatar: bot.avatar,
-                                    state: store.faceState(for: bot),
-                                    size: 36,
-                                    animated: true,
-                                    followCursor: false
-                                )
-                                .opacity(isDisconnected ? 0.55 : 1.0)
-                                Circle()
-                                    .fill(statusColor(for: bot, disconnected: isDisconnected))
-                                    .frame(width: 9, height: 9)
-                                    .overlay(Circle().stroke(HermesTheme.canvas, lineWidth: 1.5))
-                                    .offset(x: 1, y: 1)
-                            }
-                            .frame(width: 52, height: 48)
-                            .background(isSelected ? HermesTheme.active : Color.clear, in: RoundedRectangle(cornerRadius: 12))
                         }
-                        .buttonStyle(.plain)
-                        .help(bot.title)
                         .contextMenu {
-                            botContextMenu(bot: bot, acc: acc, l: l)
+                            botMenuItems(bot: bot, acc: acc, l: l)
                         }
                     }
                 }
@@ -229,92 +240,102 @@ public struct SidebarView: View {
             }
 
             VStack(spacing: 8) {
-                createMenuButton(l: l)
-                SettingsLink {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 14))
-                        .foregroundStyle(HermesTheme.inkSecondary)
-                        .frame(width: 32, height: 32)
-                        .background(HermesTheme.hover, in: Circle())
+                createMenuButton(l: l, style: .roundFloating)
+                HermesRoundFloatingIconButton(
+                    systemName: "gearshape",
+                    help: l.t("设置 (⌘,)", "Settings (⌘,)"),
+                    active: showSettingsSheet
+                ) {
+                    showSettingsSheet = true
                 }
-                .buttonStyle(.plain)
-                .help(l.t("设置 (⌘,)", "Settings (⌘,)"))
             }
             .padding(.bottom, 14)
         }
     }
 
-    // MARK: - Create Menu (+ button in Sidebar header)
+    // MARK: - Menus
 
     @ViewBuilder
-    private func createMenuButton(l: L10n) -> some View {
-        Menu {
-            Button {
-                showConnectSheet = true
-            } label: {
-                Label(l.t("接入网关 / 添加 Bot", "Connect Gateway / Add Bot"), systemImage: "plus.circle")
-            }
-
-            if hasDashboardAccount {
+    private func createMenuButton(l: L10n, style: HermesHoverMenuButton<AnyView>.Style) -> some View {
+        HermesHoverMenuButton(systemName: "plus", help: l.t("新建 (⌘N)", "New (⌘N)"), style: style) {
+            AnyView(Group {
                 Button {
-                    showCreateGroupSheet = true
+                    showConnectSheet = true
                 } label: {
-                    Label(l.t("新建群聊", "New Group Chat"), systemImage: "person.2")
+                    Label(l.t("接入网关 / 添加 Bot", "Connect Gateway / Add Bot"), systemImage: "plus.circle")
                 }
-            }
 
-            if let selected = store.selectedBot {
-                Button {
-                    store.createNewSession(for: selected.id, title: l.t("临时对话", "Temporary Chat"))
-                    NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
-                } label: {
-                    Label(l.t("临时对话", "Temporary Chat"), systemImage: "square.and.pencil")
+                if hasDashboardAccount {
+                    Button {
+                        showCreateGroupSheet = true
+                    } label: {
+                        Label(l.t("新建群聊", "New Group Chat"), systemImage: "person.2")
+                    }
                 }
-                .disabled(store.sessionCreationBlockedReason(for: selected.id) != nil)
-            }
 
-            if hasDashboardAccount {
-                Divider()
-                Button {
-                    NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: store.selectedBot?.id)
-                } label: {
-                    Label(l.t("网关配置…", "Gateway Configuration…"), systemImage: "slider.horizontal.3")
+                if let selected = store.selectedBot {
+                    Button {
+                        store.createNewSession(for: selected.id, title: l.t("临时对话", "Temporary Chat"))
+                        NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
+                    } label: {
+                        Label(l.t("临时对话", "Temporary Chat"), systemImage: "square.and.pencil")
+                    }
+                    .disabled(store.sessionCreationBlockedReason(for: selected.id) != nil)
                 }
-            }
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(HermesTheme.inkSecondary)
-                .frame(width: 30, height: 30)
-                .contentShape(Circle())
+
+                if hasDashboardAccount {
+                    Divider()
+                    Button {
+                        NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: store.selectedBot?.id)
+                    } label: {
+                        Label(l.t("网关配置…", "Gateway Configuration…"), systemImage: "slider.horizontal.3")
+                    }
+                }
+            })
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(l.t("新建 (⌘N)", "New (⌘N)"))
     }
 
     @ViewBuilder
-    private func botContextMenu(bot: BotProfile, acc: AccountRecord?, l: L10n) -> some View {
-        Button(l.t("临时对话", "New Temporary Chat")) {
+    private func botMenuItems(bot: BotProfile, acc: AccountRecord?, l: L10n) -> some View {
+        let isPinned = store.preferences.pinnedBotId == bot.id
+        Button {
+            store.togglePinBot(bot.id)
+        } label: {
+            Label(isPinned ? l.t("取消置顶", "Unpin") : l.t("置顶到侧栏", "Pin to top"), systemImage: isPinned ? "pin.slash" : "pin")
+        }
+
+        Button {
             store.selectBot(bot.id)
             store.createNewSession(for: bot.id, title: l.t("临时对话", "Temporary Chat"))
             NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
+        } label: {
+            Label(l.t("临时对话", "New Temporary Chat"), systemImage: "square.and.pencil")
         }
-        Button(l.t("返回主对话 (Bot Chat)", "Return to Main Chat")) {
+
+        Button {
             store.selectBot(bot.id)
             Task { await store.openMainChat(for: bot.id) }
+        } label: {
+            Label(l.t("返回主对话 (Bot Chat)", "Return to Main Chat"), systemImage: "bubble.left.and.bubble.right")
         }
-        Button(l.t("更换造型与配色…", "Customize Appearance…")) {
+
+        Button {
             avatarEditorBot = bot
+        } label: {
+            Label(l.t("更改造型与配色…", "Bot appearance…"), systemImage: "paintpalette")
         }
+
         if acc?.authMode == .dashboard {
             Divider()
-            Button(l.t("网关配置…", "Gateway Configuration…")) {
+            Button {
                 NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: bot.id)
+            } label: {
+                Label(l.t("网关配置…", "Gateway Configuration…"), systemImage: "slider.horizontal.3")
             }
-            Button(l.t("同步网关 Bot 与会话", "Sync Gateway Bots & Sessions")) {
+            Button {
                 Task { try? await store.syncDashboardProfiles(accountId: bot.accountId) }
+            } label: {
+                Label(l.t("同步网关 Bot 与会话", "Sync Gateway Bots & Sessions"), systemImage: "arrow.clockwise")
             }
         }
     }
@@ -335,27 +356,134 @@ public struct SidebarView: View {
     }
 }
 
-// MARK: - Sidebar Subcomponents
+// MARK: - Pinned Hero Leader Tile (matches BotListItem.tsx `isPinnedTile`)
 
-private struct SidebarRoundIconButton: View {
-    let systemName: String
-    let help: String
-    let action: () -> Void
+private struct PinnedBotHeroTile<MenuItems: View>: View {
+    let bot: BotProfile
+    let faceState: BotFaceState
+    let isSelected: Bool
+    let isStreaming: Bool
+    let isDisconnected: Bool
+    let hasPendingApproval: Bool
+    let l10n: L10n
+    let onSelect: () -> Void
+    @ViewBuilder let menuContent: () -> MenuItems
+
     @State private var isHovered = false
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(isHovered ? HermesTheme.ink : HermesTheme.inkSecondary)
-                .frame(width: 30, height: 30)
-                .background(isHovered ? HermesTheme.hover : Color.clear, in: Circle())
+        ZStack(alignment: .topTrailing) {
+            Button(action: onSelect) {
+                VStack(spacing: 6) {
+                    ZStack(alignment: .bottomTrailing) {
+                        HermesFaceView(
+                            avatar: bot.avatar,
+                            state: faceState,
+                            size: 52,
+                            animated: true,
+                            followCursor: true
+                        )
+                        .opacity(isDisconnected ? 0.55 : 1.0)
+                        Circle()
+                            .fill(statusDotColor)
+                            .frame(width: 10, height: 10)
+                            .overlay(Circle().stroke(isSelected ? HermesTheme.raised : HermesTheme.canvas, lineWidth: 2))
+                            .offset(x: 1, y: 1)
+                    }
+
+                    Text(bot.title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(HermesTheme.ink)
+                        .lineLimit(1)
+
+                    if hasPendingApproval && !isDisconnected {
+                        Text(l10n.t("待审批", "Approval"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(HermesTheme.statusAttentionInk)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(HermesTheme.statusAttention.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 92)
+                .background(
+                    isSelected ? HermesTheme.raised : (isHovered ? HermesTheme.rowHover : Color.clear),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .animation(.easeOut(duration: 0.14), value: isHovered)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(HermesPressButtonStyle(pressedScale: 0.97))
+            .hermesPointerCursor()
+
+            if isHovered {
+                HermesHoverMenuButton(
+                    systemName: "ellipsis",
+                    help: l10n.t("更多操作", "More actions"),
+                    style: .rowAction,
+                    menuContent: menuContent
+                )
+                .padding(6)
+                .transition(.opacity)
+            }
         }
-        .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help(help)
+        .contextMenu { menuContent() }
+    }
+
+    private var statusDotColor: Color {
+        if hasPendingApproval { return HermesTheme.statusAttention }
+        if isDisconnected { return HermesTheme.statusOffline }
+        if isStreaming { return HermesTheme.statusBusy }
+        return HermesTheme.statusOnline
     }
 }
+
+// MARK: - Collapsed 88px Rail Tile
+
+private struct CollapsedRailBotTile: View {
+    let bot: BotProfile
+    let faceState: BotFaceState
+    let statusColor: Color
+    let isSelected: Bool
+    let isDisconnected: Bool
+    let onSelect: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            ZStack(alignment: .bottomTrailing) {
+                HermesFaceView(
+                    avatar: bot.avatar,
+                    state: faceState,
+                    size: 36,
+                    animated: true,
+                    followCursor: false
+                )
+                .opacity(isDisconnected ? 0.55 : 1.0)
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 9, height: 9)
+                    .overlay(Circle().stroke(isSelected ? HermesTheme.raised : HermesTheme.canvas, lineWidth: 1.5))
+                    .offset(x: 1, y: 1)
+            }
+            .frame(width: 48, height: 48)
+            .background(
+                isSelected ? HermesTheme.raised : (isHovered ? HermesTheme.rowHover : Color.clear),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+        }
+        .buttonStyle(HermesPressButtonStyle(pressedScale: 0.94))
+        .onHover { isHovered = $0 }
+        .hermesPointerCursor()
+        .help(bot.title)
+    }
+}
+
+// MARK: - Section Header, Group Row & Bot Row
 
 private struct SidebarSectionHeader: View {
     let title: String
@@ -382,14 +510,16 @@ private struct SidebarSectionHeader: View {
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(HermesTheme.inkMuted)
                     .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                    .opacity(isCollapsed ? 0.7 : (isHovered ? 0.8 : 0))
+                    .opacity(isCollapsed ? 0.7 : (isHovered ? 0.85 : 0))
             }
             .padding(.horizontal, 8)
             .frame(height: 28)
             .background(isHovered ? HermesTheme.hover : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .animation(.easeOut(duration: 0.12), value: isHovered)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .hermesPointerCursor()
     }
 }
 
@@ -420,17 +550,22 @@ private struct SidebarGroupRow: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(isSelected ? HermesTheme.active : (isHovered ? HermesTheme.hover : Color.clear), in: RoundedRectangle(cornerRadius: 12))
+            .background(
+                isSelected ? HermesTheme.raised : (isHovered ? HermesTheme.rowHover : Color.clear),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .animation(.easeOut(duration: 0.14), value: isHovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .hermesPointerCursor()
     }
 }
 
-private struct BotListItemRow: View {
+private struct BotListItemRow<MenuItems: View>: View {
     let bot: BotProfile
     let faceState: BotFaceState
     let isSelected: Bool
@@ -440,86 +575,104 @@ private struct BotListItemRow: View {
     let hasPendingApproval: Bool
     let l10n: L10n
     let onSelect: () -> Void
+    @ViewBuilder let menuContent: () -> MenuItems
 
     @State private var isHovered = false
 
     var body: some View {
-        Button(action: onSelect) {
-            HStack(spacing: 10) {
-                ZStack(alignment: .bottomTrailing) {
-                    HermesFaceView(
-                        avatar: bot.avatar,
-                        state: faceState,
-                        size: 36,
-                        animated: true,
-                        followCursor: true
-                    )
-                    .opacity(isDisconnected ? 0.55 : 1.0)
+        ZStack(alignment: .trailing) {
+            Button(action: onSelect) {
+                HStack(spacing: 10) {
+                    ZStack(alignment: .bottomTrailing) {
+                        HermesFaceView(
+                            avatar: bot.avatar,
+                            state: faceState,
+                            size: 36,
+                            animated: true,
+                            followCursor: true
+                        )
+                        .opacity(isDisconnected ? 0.55 : 1.0)
 
-                    Circle()
-                        .fill(statusDotColor)
-                        .frame(width: 9, height: 9)
-                        .overlay(Circle().stroke(HermesTheme.canvas, lineWidth: 1.5))
-                        .offset(x: 1, y: 1)
-                }
-
-                VStack(alignment: .leading, spacing: 1.5) {
-                    HStack(spacing: 4) {
-                        Text(bot.title)
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(HermesTheme.ink)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if bot.unreadCount > 0 {
-                            Text("\(bot.unreadCount)")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(HermesTheme.accent500, in: Capsule())
-                        }
+                        Circle()
+                            .fill(statusDotColor)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(isSelected ? HermesTheme.raised : HermesTheme.canvas, lineWidth: 1.5))
+                            .offset(x: 1, y: 1)
                     }
 
-                    if hasPendingApproval && !isDisconnected {
-                        HStack(spacing: 3) {
-                            Image(systemName: "shield.lefthalf.filled")
-                                .font(.system(size: 10))
-                            Text(l10n.t("待审批", "Approval"))
-                                .font(.system(size: 11, weight: .medium))
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        HStack(spacing: 4) {
+                            Text(bot.title)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(HermesTheme.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if bot.unreadCount > 0 && !isHovered {
+                                Text("\(bot.unreadCount)")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(HermesTheme.accent500, in: Capsule())
+                            }
                         }
-                        .foregroundStyle(HermesTheme.statusAttentionInk)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(HermesTheme.statusAttention.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
-                    } else if isStreaming, let activity = activityText, !activity.isEmpty {
-                        Text(activity)
-                            .font(.system(size: 12))
-                            .foregroundStyle(HermesTheme.inkMuted)
-                            .lineLimit(1)
-                    } else if isDisconnected {
-                        Text(l10n.t("登录已失效", "Auth expired"))
-                            .font(.system(size: 12))
+
+                        if hasPendingApproval && !isDisconnected {
+                            HStack(spacing: 3) {
+                                Image(systemName: "shield.lefthalf.filled")
+                                    .font(.system(size: 10))
+                                Text(l10n.t("待审批", "Approval"))
+                                    .font(.system(size: 11, weight: .medium))
+                            }
                             .foregroundStyle(HermesTheme.statusAttentionInk)
-                            .lineLimit(1)
-                    } else if let preview = previewLine {
-                        Text(preview)
-                            .font(.system(size: 12))
-                            .foregroundStyle(HermesTheme.inkMuted)
-                            .lineLimit(1)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(HermesTheme.statusAttention.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+                        } else if isStreaming, let activity = activityText, !activity.isEmpty {
+                            Text(activity)
+                                .font(.system(size: 12))
+                                .foregroundStyle(HermesTheme.inkMuted)
+                                .lineLimit(1)
+                        } else if isDisconnected {
+                            Text(l10n.t("登录已失效", "Auth expired"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(HermesTheme.statusAttentionInk)
+                                .lineLimit(1)
+                        } else if let preview = previewLine {
+                            Text(preview)
+                                .font(.system(size: 12))
+                                .foregroundStyle(HermesTheme.inkMuted)
+                                .lineLimit(1)
+                        }
                     }
+                    .padding(.trailing, isHovered ? 24 : 0)
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                .background(
+                    isSelected ? HermesTheme.raised : (isHovered ? HermesTheme.rowHover : Color.clear),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .animation(.easeOut(duration: 0.14), value: isHovered)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isSelected ? HermesTheme.active : (isHovered ? HermesTheme.hover : Color.clear),
-                in: RoundedRectangle(cornerRadius: 12)
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .hermesPointerCursor()
+
+            if isHovered {
+                HermesHoverMenuButton(
+                    systemName: "ellipsis",
+                    help: l10n.t("更多操作", "More actions"),
+                    style: .rowAction,
+                    menuContent: menuContent
+                )
+                .padding(.trailing, 6)
+                .transition(.opacity)
+            }
         }
-        .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .contextMenu { menuContent() }
     }
 
     private var statusDotColor: Color {

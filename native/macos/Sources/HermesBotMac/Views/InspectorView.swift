@@ -2,8 +2,8 @@ import AppKit
 import HermesCore
 import SwiftUI
 
-/// 1:1 native macOS replica of Electron `InfoPanel.tsx` & `HermesSessionsSection.tsx`:
-/// Centered `BotIdentity` hero + top-right `✕` close button + 3-column pill tabs (`概览` / `进度` / `管理`).
+/// 1:1 native macOS replica of Electron `InfoPanel.tsx` & `HermesSessionsSection.tsx`
+/// with full hover states, press springs, and pointer cursors on every control.
 public struct InspectorView: View {
     @Bindable var store: WorkspaceStore
     let bot: BotProfile
@@ -31,7 +31,7 @@ public struct InspectorView: View {
     public var body: some View {
         let l = store.l10n
         VStack(spacing: 0) {
-            // Hero BotIdentity header + top-right X close button (matches InfoPanel.tsx:314-325)
+            // Hero BotIdentity header + top-right X close button
             ZStack(alignment: .topTrailing) {
                 WindowDragArea().frame(height: 36)
 
@@ -47,7 +47,8 @@ public struct InspectorView: View {
                             followCursor: false
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HermesPressButtonStyle(pressedScale: 0.94))
+                    .hermesPointerCursor()
                     .help(l.t("更改造型与配色", "Bot appearance"))
 
                     VStack(spacing: 2) {
@@ -73,28 +74,31 @@ public struct InspectorView: View {
                 .padding(.bottom, 12)
                 .padding(.horizontal, 36)
 
-                Button {
+                HermesQuietIconButton(
+                    systemName: "xmark",
+                    help: l.t("关闭详情 (⌘I)", "Close details (⌘I)"),
+                    size: 28,
+                    iconSize: 12
+                ) {
                     withAnimation(.easeOut(duration: 0.16)) {
                         isPresented = false
                     }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(HermesTheme.inkMuted)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
                 .padding(.top, 12)
                 .padding(.trailing, 12)
-                .help(l.t("关闭详情 (⌘I)", "Close details (⌘I)"))
             }
 
-            // 3-column pill segmented tab bar (matches InfoPanel.tsx:176-201)
+            // 3-column pill segmented tab bar
             HStack(spacing: 2) {
-                tabPill(.overview, title: l.t("概览", "Overview"))
-                tabPill(.progress, title: l.t("进度", "Progress"))
-                tabPill(.manage, title: l.t("管理", "Manage"))
+                InspectorTabPill(title: l.t("概览", "Overview"), isActive: selectedTab == .overview) {
+                    selectedTab = .overview
+                }
+                InspectorTabPill(title: l.t("进度", "Progress"), isActive: selectedTab == .progress) {
+                    selectedTab = .progress
+                }
+                InspectorTabPill(title: l.t("管理", "Manage"), isActive: selectedTab == .manage) {
+                    selectedTab = .manage
+                }
             }
             .padding(2)
             .background(HermesTheme.hover, in: RoundedRectangle(cornerRadius: 8))
@@ -140,31 +144,13 @@ public struct InspectorView: View {
         }
     }
 
-    @ViewBuilder
-    private func tabPill(_ tab: InspectorTab, title: String) -> some View {
-        let isActive = selectedTab == tab
-        Button {
-            selectedTab = tab
-        } label: {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isActive ? HermesTheme.ink : HermesTheme.inkSecondary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 28)
-                .background(isActive ? HermesTheme.surface : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                .shadow(color: isActive ? .black.opacity(0.05) : .clear, radius: 2, y: 1)
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - 1. Overview Tab (HermesServerSection parity)
+    // MARK: - 1. Overview Tab
 
     @ViewBuilder
     private func overviewTab(l: L10n) -> some View {
         let details = store.sessionDetailsByBot[bot.id]
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // Connection & Model Card
                 VStack(alignment: .leading, spacing: 10) {
                     Text(l.t("服务与模型", "Server & Model"))
                         .font(.system(size: 11.5, weight: .semibold))
@@ -183,20 +169,18 @@ public struct InspectorView: View {
                                     .foregroundStyle(HermesTheme.inkMuted)
                                 Spacer()
                                 if account?.authMode == .dashboard {
-                                    Button {
+                                    HermesSurfaceButton(variant: .secondary, height: 24, cornerRadius: 6) {
                                         showModelPicker.toggle()
                                     } label: {
                                         HStack(spacing: 4) {
                                             Text(model)
-                                                .font(.system(size: 12, design: .monospaced))
-                                                .foregroundStyle(HermesTheme.ink)
+                                                .font(.system(size: 11.5, design: .monospaced))
                                                 .lineLimit(1)
                                             Image(systemName: "chevron.up.chevron.down")
-                                                .font(.system(size: 9))
+                                                .font(.system(size: 8.5))
                                                 .foregroundStyle(HermesTheme.inkMuted)
                                         }
                                     }
-                                    .buttonStyle(.plain)
                                     .popover(isPresented: $showModelPicker, arrowEdge: .leading) {
                                         SessionModelPickerPopover(store: store, bot: bot)
                                     }
@@ -214,7 +198,6 @@ public struct InspectorView: View {
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(HermesTheme.line, lineWidth: 0.5))
                 }
 
-                // Context Usage
                 if let usage = details?.usage, usage.limit > 0 {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -236,25 +219,19 @@ public struct InspectorView: View {
 
                 if let acc = account, acc.authMode == .dashboard,
                    let url = HermesValidation.safeExternalHTTPURL(acc.baseURL) {
-                    Button {
+                    HermesSurfaceButton(variant: .surface, height: 32, cornerRadius: 9, fullWidth: true) {
                         NSWorkspace.shared.open(url)
                     } label: {
                         Label(l.t("在浏览器中打开 Dashboard", "Open Dashboard in Browser"), systemImage: "safari")
                             .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(HermesTheme.ink)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 32)
-                            .background(HermesTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(HermesTheme.line, lineWidth: 0.5))
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(14)
         }
     }
 
-    // MARK: - 2. Progress Tab (HermesToolProgress parity)
+    // MARK: - 2. Progress Tab
 
     @ViewBuilder
     private func progressTab(l: L10n) -> some View {
@@ -335,7 +312,7 @@ public struct InspectorView: View {
         }
     }
 
-    // MARK: - 3. Manage Tab (GatewaySettingsButton + HermesSessionsSection + Quick Config Links)
+    // MARK: - 3. Manage Tab
 
     @ViewBuilder
     private func manageTab(l: L10n) -> some View {
@@ -349,28 +326,18 @@ public struct InspectorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if account?.authMode == .dashboard {
-                    Button {
+                    HermesSurfaceButton(variant: .secondary, height: 32, fullWidth: true) {
                         NotificationCenter.default.post(name: .hermesOpenGatewayConfig, object: bot.id)
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "gearshape")
-                                .font(.system(size: 12.5))
-                            Text(l.t("网关配置", "Gateway Settings"))
-                                .font(.system(size: 12.5, weight: .medium))
+                            Image(systemName: "gearshape").font(.system(size: 12.5))
+                            Text(l.t("网关配置", "Gateway Settings")).font(.system(size: 12.5, weight: .medium))
                         }
-                        .foregroundStyle(HermesTheme.ink)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 32)
-                        .background(HermesTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(HermesTheme.line, lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.03), radius: 2, y: 1)
                     }
-                    .buttonStyle(.plain)
                 }
 
-                // Sessions section
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         Text(l.t("会话 (\(allSessions.count))", "Sessions (\(allSessions.count))"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(HermesTheme.inkSecondary)
@@ -379,28 +346,26 @@ public struct InspectorView: View {
                         }
                         Spacer()
 
-                        Button {
+                        HermesQuietIconButton(
+                            systemName: "arrow.clockwise",
+                            help: l.t("刷新会话", "Refresh sessions"),
+                            size: 26,
+                            iconSize: 11.5,
+                            disabled: isSyncing
+                        ) {
                             Task { await store.refreshSessions(for: bot, refreshActiveMessages: true) }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(HermesTheme.inkMuted)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isSyncing)
-                        .help(l.t("刷新会话", "Refresh sessions"))
 
-                        Button {
+                        HermesQuietIconButton(
+                            systemName: "plus",
+                            help: store.sessionCreationBlockedReason(for: bot.id) ?? l.t("新建会话", "New session"),
+                            size: 26,
+                            iconSize: 12,
+                            disabled: store.sessionCreationBlockedReason(for: bot.id) != nil
+                        ) {
                             store.createNewSession(for: bot.id)
                             NotificationCenter.default.post(name: .hermesFocusComposer, object: nil)
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 12))
-                                .foregroundStyle(HermesTheme.inkMuted)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(store.sessionCreationBlockedReason(for: bot.id) != nil)
-                        .help(store.sessionCreationBlockedReason(for: bot.id) ?? l.t("新建会话", "New session"))
                     }
 
                     if allSessions.count > 4 {
@@ -426,39 +391,47 @@ public struct InspectorView: View {
                         VStack(spacing: 3) {
                             ForEach(sessions) { session in
                                 let isActive = bot.activeSessionId == session.id
-                                SessionListCard(session: session, isActive: isActive, l10n: l)
-                                    .onTapGesture {
-                                        Task { await store.selectSession(botId: bot.id, sessionId: session.id) }
-                                    }
-                                    .contextMenu {
-                                        Button(session.pinned ? l.t("取消置顶", "Unpin") : l.t("置顶", "Pin")) {
-                                            Task {
-                                                try? await store.togglePinSession(botId: bot.id, sessionId: session.id)
-                                            }
-                                        }
-                                        Button(l.t("重命名…", "Rename…")) {
-                                            renameDraft = session.title
-                                            renamingSession = session
-                                        }
-                                        Divider()
-                                        Button(l.t("删除会话", "Delete"), role: .destructive) {
-                                            Task { await store.deleteSession(botId: bot.id, sessionId: session.id) }
+                                SessionListCard(session: session, isActive: isActive, l10n: l) {
+                                    Task { await store.selectSession(botId: bot.id, sessionId: session.id) }
+                                }
+                                .contextMenu {
+                                    Button(session.pinned ? l.t("取消置顶", "Unpin") : l.t("置顶", "Pin")) {
+                                        Task {
+                                            try? await store.togglePinSession(botId: bot.id, sessionId: session.id)
                                         }
                                     }
+                                    Button(l.t("重命名…", "Rename…")) {
+                                        renameDraft = session.title
+                                        renamingSession = session
+                                    }
+                                    Divider()
+                                    Button(l.t("删除会话", "Delete"), role: .destructive) {
+                                        Task { await store.deleteSession(botId: bot.id, sessionId: session.id) }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // Quick manage shortcuts (mirrors ManageBot collapsible sections in InfoPanel.tsx:246-257)
                 if account?.authMode == .dashboard {
                     Rectangle().fill(HermesTheme.line).frame(height: 0.5)
                     VStack(spacing: 2) {
-                        manageQuickRow(l.t("工作区文件", "Workspace"), icon: "folder", tab: .workspace)
-                        manageQuickRow(l.t("定时任务", "Scheduled Jobs"), icon: "clock", tab: .cron)
-                        manageQuickRow(l.t("记忆与人格", "Memory & Persona"), icon: "brain", tab: .memory)
-                        manageQuickRow(l.t("Skills", "Skills"), icon: "wand.and.stars", tab: .skills)
-                        manageQuickRow(l.t("工具集与 MCP", "Toolsets & MCP"), icon: "wrench.and.screwdriver", tab: .toolsets)
+                        ManageQuickRow(title: l.t("工作区文件", "Workspace"), icon: "folder") {
+                            openGatewayTab(.workspace)
+                        }
+                        ManageQuickRow(title: l.t("定时任务", "Scheduled Jobs"), icon: "clock") {
+                            openGatewayTab(.cron)
+                        }
+                        ManageQuickRow(title: l.t("记忆与人格", "Memory & Persona"), icon: "brain") {
+                            openGatewayTab(.memory)
+                        }
+                        ManageQuickRow(title: l.t("Skills", "Skills"), icon: "wand.and.stars") {
+                            openGatewayTab(.skills)
+                        }
+                        ManageQuickRow(title: l.t("工具集与 MCP", "Toolsets & MCP"), icon: "wrench.and.screwdriver") {
+                            openGatewayTab(.toolsets)
+                        }
                     }
                 }
             }
@@ -466,32 +439,11 @@ public struct InspectorView: View {
         }
     }
 
-    @ViewBuilder
-    private func manageQuickRow(_ title: String, icon: String, tab: GatewayConfigTab) -> some View {
-        Button {
-            NotificationCenter.default.post(
-                name: .hermesOpenGatewayConfig,
-                object: GatewayConfigLaunchPayload(botId: bot.id, tab: tab)
-            )
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 12))
-                    .foregroundStyle(HermesTheme.inkMuted)
-                    .frame(width: 16)
-                Text(title)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(HermesTheme.ink)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(HermesTheme.inkFaint)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+    private func openGatewayTab(_ tab: GatewayConfigTab) {
+        NotificationCenter.default.post(
+            name: .hermesOpenGatewayConfig,
+            object: GatewayConfigLaunchPayload(botId: bot.id, tab: tab)
+        )
     }
 
     @ViewBuilder
@@ -509,53 +461,115 @@ public struct InspectorView: View {
     }
 }
 
+private struct InspectorTabPill: View {
+    let title: String
+    let isActive: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle((isActive || isHovered) ? HermesTheme.ink : HermesTheme.inkSecondary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+                .background(isActive ? HermesTheme.surface : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .shadow(color: isActive ? .black.opacity(0.05) : .clear, radius: 2, y: 1)
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+        }
+        .buttonStyle(HermesPressButtonStyle(pressedScale: 0.96))
+        .onHover { isHovered = $0 }
+        .hermesPointerCursor()
+    }
+}
+
+private struct ManageQuickRow: View {
+    let title: String
+    let icon: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(isHovered ? HermesTheme.ink : HermesTheme.inkMuted)
+                    .frame(width: 16)
+                Text(title)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(HermesTheme.ink)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isHovered ? HermesTheme.inkSecondary : HermesTheme.inkFaint)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(isHovered ? HermesTheme.hover : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HermesPressButtonStyle(pressedScale: 0.98))
+        .onHover { isHovered = $0 }
+        .hermesPointerCursor()
+    }
+}
+
 private struct SessionListCard: View {
     let session: SessionSummary
     let isActive: Bool
     let l10n: L10n
+    let onSelect: () -> Void
     @State private var isHovered = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                if session.isCanonicalBotChat {
-                    Text(l10n.t("主对话", "Main"))
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(HermesTheme.accent600)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(HermesTheme.accentSoft, in: RoundedRectangle(cornerRadius: 4))
-                } else if session.pinned {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(HermesTheme.inkMuted)
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    if session.isCanonicalBotChat {
+                        Text(l10n.t("主对话", "Main"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(HermesTheme.accent600)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(HermesTheme.accentSoft, in: RoundedRectangle(cornerRadius: 4))
+                    } else if session.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(HermesTheme.inkMuted)
+                    }
+                    Text(displayTitle)
+                        .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
+                        .foregroundStyle(HermesTheme.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(RelativeTimeFormatter.short(session.updatedAt, l10n: l10n))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(HermesTheme.inkFaint)
                 }
-                Text(displayTitle)
-                    .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
-                    .foregroundStyle(HermesTheme.ink)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(RelativeTimeFormatter.short(session.updatedAt, l10n: l10n))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(HermesTheme.inkFaint)
-            }
 
-            if let preview = session.preview, !preview.isEmpty {
-                Text(preview)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(HermesTheme.inkMuted)
-                    .lineLimit(1)
+                if let preview = session.preview, !preview.isEmpty {
+                    Text(preview)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(HermesTheme.inkMuted)
+                        .lineLimit(1)
+                }
             }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isActive ? HermesTheme.raised : (isHovered ? HermesTheme.rowHover : Color.clear),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            isActive ? HermesTheme.active : (isHovered ? HermesTheme.hover : Color.clear),
-            in: RoundedRectangle(cornerRadius: 8)
-        )
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .hermesPointerCursor()
     }
 
     private var displayTitle: String {

@@ -355,4 +355,30 @@ final class SessionSyncAndTranscriptTests: XCTestCase {
         XCTAssertEqual(realMain?.title, "Bot Chat")
         XCTAssertEqual(realMain?.isCanonicalBotChat, true)
     }
+
+    @MainActor
+    func testTogglePinBotMovesPinnedLeaderToTopAndUpdatesCmd1Order() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-pin-test-\(UUID().uuidString)")
+        let store = WorkspaceStore(dashboardClient: SyncMockGateway(), persistence: WorkspacePersistence(directoryURL: tmpDir))
+        let accId = "acc-pin"
+        let botA = BotProfile(id: "\(accId)::alpha", accountId: accId, profileName: "alpha", title: "Alpha")
+        let botB = BotProfile(id: "\(accId)::beta", accountId: accId, profileName: "beta", title: "Beta")
+        let botC = BotProfile(id: "\(accId)::gamma", accountId: accId, profileName: "gamma", title: "Gamma")
+        store.bots = [botA, botB, botC]
+
+        XCTAssertNil(store.pinnedLeaderBot)
+        XCTAssertEqual(store.sidebarOrderedBots.map(\.id), [botA.id, botB.id, botC.id])
+
+        // Pin Gamma -> becomes index 0 (⌘1)
+        store.togglePinBot(botC.id)
+        XCTAssertEqual(store.pinnedLeaderBot?.id, botC.id)
+        XCTAssertEqual(store.sidebarOrderedBots.map(\.id), [botC.id, botA.id, botB.id])
+        XCTAssertTrue(store.selectBot(atSidebarIndex: 0))
+        XCTAssertEqual(store.selectedBotId, botC.id)
+
+        // Toggle pin again -> unpins back to natural order
+        store.togglePinBot(botC.id)
+        XCTAssertNil(store.pinnedLeaderBot)
+        XCTAssertEqual(store.sidebarOrderedBots.map(\.id), [botA.id, botB.id, botC.id])
+    }
 }

@@ -15,6 +15,7 @@ public struct NativeComposerTextView: NSViewRepresentable {
     let focusTrigger: Int
     let onSubmit: () -> Void
     let onPasteAttachments: ([AttachmentItem]) -> Void
+    let onFocusChange: ((Bool) -> Void)?
     @Binding var dynamicHeight: CGFloat
 
     public init(
@@ -23,6 +24,7 @@ public struct NativeComposerTextView: NSViewRepresentable {
         sendOnEnter: Bool,
         focusTrigger: Int,
         dynamicHeight: Binding<CGFloat>,
+        onFocusChange: ((Bool) -> Void)? = nil,
         onSubmit: @escaping () -> Void,
         onPasteAttachments: @escaping ([AttachmentItem]) -> Void
     ) {
@@ -31,6 +33,7 @@ public struct NativeComposerTextView: NSViewRepresentable {
         self.sendOnEnter = sendOnEnter
         self.focusTrigger = focusTrigger
         self._dynamicHeight = dynamicHeight
+        self.onFocusChange = onFocusChange
         self.onSubmit = onSubmit
         self.onPasteAttachments = onPasteAttachments
     }
@@ -70,6 +73,7 @@ public struct NativeComposerTextView: NSViewRepresentable {
         textView.sendOnEnter = sendOnEnter
         textView.onSubmit = onSubmit
         textView.onPasteAttachments = onPasteAttachments
+        textView.onFocusChange = onFocusChange
         textView.string = text
 
         scrollView.documentView = textView
@@ -89,6 +93,7 @@ public struct NativeComposerTextView: NSViewRepresentable {
         textView.sendOnEnter = sendOnEnter
         textView.onSubmit = onSubmit
         textView.onPasteAttachments = onPasteAttachments
+        textView.onFocusChange = onFocusChange
 
         // Never overwrite while user is actively composing IME marked text
         if !textView.hasMarkedText(), textView.string != text {
@@ -149,6 +154,19 @@ final class ComposerNSTextView: NSTextView {
     var sendOnEnter: Bool = true
     var onSubmit: (() -> Void)?
     var onPasteAttachments: (([AttachmentItem]) -> Void)?
+    var onFocusChange: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocusChange?(true) }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { onFocusChange?(false) }
+        return ok
+    }
 
     override func keyDown(with event: NSEvent) {
         let isReturn = event.keyCode == 36 || event.keyCode == 76

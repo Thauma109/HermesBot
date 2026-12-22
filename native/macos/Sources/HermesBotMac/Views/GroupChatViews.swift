@@ -50,44 +50,39 @@ public struct GroupChatView: View {
                 HStack(spacing: 4) {
                     Spacer()
                     if driver?.working == true {
-                        Button {
+                        HermesQuietIconButton(
+                            systemName: "stop.circle",
+                            help: l.t("停止讨论", "Stop"),
+                            size: 32,
+                            iconSize: 14,
+                            tint: HermesTheme.statusError
+                        ) {
                             Task { await store.stopGroupRoom(roomKey: room.id) }
-                        } label: {
-                            Image(systemName: "stop.circle")
-                                .font(.system(size: 14))
-                                .foregroundStyle(HermesTheme.statusError)
-                                .frame(width: 30, height: 30)
                         }
-                        .buttonStyle(.plain)
-                        .help(l.t("停止讨论", "Stop"))
                     }
-                    Button {
+                    HermesQuietIconButton(
+                        systemName: "arrow.clockwise",
+                        help: l.t("刷新", "Refresh"),
+                        size: 32,
+                        iconSize: 13
+                    ) {
                         Task { await store.refreshGroupRoom(roomKey: room.id) }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 13))
-                            .foregroundStyle(HermesTheme.inkSecondary)
-                            .frame(width: 30, height: 30)
                     }
-                    .buttonStyle(.plain)
-                    .help(l.t("刷新", "Refresh"))
-
-                    Button {
+                    HermesQuietIconButton(
+                        systemName: "sidebar.right",
+                        help: l.t("群聊详情 (⌘I)", "Group Info (⌘I)"),
+                        size: 32,
+                        iconSize: 13.5,
+                        active: inspectorPresented
+                    ) {
                         withAnimation(.easeOut(duration: 0.16)) {
                             inspectorPresented.toggle()
                         }
-                    } label: {
-                        Image(systemName: "sidebar.right")
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(HermesTheme.inkSecondary)
-                            .frame(width: 30, height: 30)
                     }
-                    .buttonStyle(.plain)
-                    .help(l.t("群聊详情 (⌘I)", "Group Info (⌘I)"))
                 }
                 .padding(.trailing, 12)
 
-                Button {
+                HermesSurfaceButton(variant: .floatingCapsule) {
                     withAnimation(.easeOut(duration: 0.16)) {
                         inspectorPresented.toggle()
                     }
@@ -111,11 +106,7 @@ public struct GroupChatView: View {
                     .padding(.leading, 6)
                     .padding(.trailing, 14)
                     .frame(height: 40)
-                    .background(HermesTheme.composer, in: Capsule())
-                    .overlay(Capsule().stroke(HermesTheme.ring, lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
                 }
-                .buttonStyle(.plain)
             }
             .frame(height: HermesTheme.headerHeight)
             .padding(.top, 4)

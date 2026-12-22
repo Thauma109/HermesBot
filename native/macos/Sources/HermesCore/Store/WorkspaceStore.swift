@@ -559,17 +559,35 @@ public final class WorkspaceStore {
         scheduleSave()
     }
 
-    /// Returns bots in the exact visual sidebar order (grouped in display order) for ⌘1–⌘9 & ⌥↑/⌥↓ shortcuts.
+    /// Returns the pinned hero leader bot if pinned and present (mirrors Electron `sidebarLeader`).
+    public var pinnedLeaderBot: BotProfile? {
+        guard let pid = preferences.pinnedBotId else { return nil }
+        return bots.first(where: { $0.id == pid })
+    }
+
+    public func togglePinBot(_ botId: String) {
+        if preferences.pinnedBotId == botId {
+            preferences.pinnedBotId = nil
+        } else {
+            preferences.pinnedBotId = botId
+        }
+        scheduleSave()
+    }
+
+    /// Returns bots in the exact visual sidebar order (pinned leader first, then grouped in display order) for ⌘1–⌘9 & ⌥↑/⌥↓ shortcuts.
     public var sidebarOrderedBots: [BotProfile] {
+        let leader = pinnedLeaderBot
         var order: [String] = []
         var grouped: [String: [BotProfile]] = [:]
         for bot in bots {
+            if bot.id == leader?.id { continue }
             if grouped[bot.groupName] == nil {
                 order.append(bot.groupName)
             }
             grouped[bot.groupName, default: []].append(bot)
         }
-        return order.flatMap { grouped[$0] ?? [] }
+        let rest = order.flatMap { grouped[$0] ?? [] }
+        return leader.map { [$0] + rest } ?? rest
     }
 
     @discardableResult

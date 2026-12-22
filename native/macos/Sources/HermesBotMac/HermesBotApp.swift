@@ -123,12 +123,15 @@ struct MainWorkspaceView: View {
     @Bindable var store: WorkspaceStore
     @State private var sidebarWidth: CGFloat = HermesTheme.sidebarDefaultWidth
     @State private var sidebarCollapsed: Bool = false
+    @State private var sidebarDragStartWidth: CGFloat?
     @State private var infoPanelWidth: CGFloat = HermesTheme.infoPanelDefaultWidth
+    @State private var infoDragStartWidth: CGFloat?
     @State private var inspectorPresented: Bool = false
 
     @State private var showConnectSheet: Bool = false
     @State private var showCreateGroupSheet: Bool = false
     @State private var showCommandPalette: Bool = false
+    @State private var showSettingsSheet: Bool = false
     @State private var showGatewayConfigSheet: Bool = false
     @State private var gatewayConfigInitialBotId: String?
     @State private var gatewayConfigInitialTab: GatewayConfigTab = .models
@@ -149,24 +152,31 @@ struct MainWorkspaceView: View {
                     showConnectSheet: $showConnectSheet,
                     showCreateGroupSheet: $showCreateGroupSheet,
                     showCommandPalette: $showCommandPalette,
+                    showSettingsSheet: $showSettingsSheet,
                     avatarEditorBot: $avatarEditorBot
                 )
                 .frame(width: effectiveSidebarWidth)
                 .background(HermesTheme.canvas)
 
-                // Hairline right divider + drag resize handle (auto-collapses < 176pt like AppShell.tsx)
-                PaneResizeHandle(side: .right) { delta in
-                    let base = sidebarCollapsed ? HermesTheme.sidebarCollapsedWidth : sidebarWidth
-                    let candidate = base + delta
+                // Hairline right divider + drag resize handle (captures start width cleanly, no compounding!)
+                PaneResizeHandle(side: .right) { totalDelta in
+                    let start = sidebarDragStartWidth ?? effectiveSidebarWidth
+                    if sidebarDragStartWidth == nil { sidebarDragStartWidth = start }
+                    let candidate = start + totalDelta
                     if candidate < HermesTheme.sidebarCollapseThreshold {
                         sidebarCollapsed = true
                     } else {
                         sidebarCollapsed = false
                         sidebarWidth = min(max(candidate, HermesTheme.sidebarMinWidth), HermesTheme.sidebarMaxWidth)
                     }
+                } onDragEnd: {
+                    sidebarDragStartWidth = nil
                 } onDoubleClick: {
-                    sidebarCollapsed = false
-                    sidebarWidth = HermesTheme.sidebarDefaultWidth
+                    sidebarDragStartWidth = nil
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        sidebarCollapsed = false
+                        sidebarWidth = HermesTheme.sidebarDefaultWidth
+                    }
                 }
             }
             .frame(width: effectiveSidebarWidth)
@@ -211,11 +221,18 @@ struct MainWorkspaceView: View {
                         .frame(width: infoPanelWidth)
                         .background(HermesTheme.main)
 
-                        PaneResizeHandle(side: .left) { delta in
-                            let candidate = infoPanelWidth - delta
+                        PaneResizeHandle(side: .left) { totalDelta in
+                            let start = infoDragStartWidth ?? infoPanelWidth
+                            if infoDragStartWidth == nil { infoDragStartWidth = start }
+                            let candidate = start - totalDelta
                             infoPanelWidth = min(max(candidate, HermesTheme.infoPanelMinWidth), HermesTheme.infoPanelMaxWidth)
+                        } onDragEnd: {
+                            infoDragStartWidth = nil
                         } onDoubleClick: {
-                            infoPanelWidth = HermesTheme.infoPanelDefaultWidth
+                            infoDragStartWidth = nil
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                infoPanelWidth = HermesTheme.infoPanelDefaultWidth
+                            }
                         }
                     }
                     .frame(width: infoPanelWidth)
@@ -235,6 +252,9 @@ struct MainWorkspaceView: View {
         }
         .sheet(isPresented: $showCommandPalette) {
             CommandPaletteSheet(store: store, showConnectSheet: $showConnectSheet)
+        }
+        .sheet(isPresented: $showSettingsSheet) {
+            HermesSettingsSheet(store: store, showConnectSheet: $showConnectSheet)
         }
         .sheet(isPresented: $showGatewayConfigSheet) {
             GatewayConfigSheet(
@@ -270,6 +290,9 @@ struct MainWorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: .hermesOpenCreateGroup)) { _ in
             showCreateGroupSheet = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: .hermesOpenSettings)) { _ in
+            showSettingsSheet = true
+        }
     }
 
     @ViewBuilder
@@ -288,18 +311,14 @@ struct MainWorkspaceView: View {
             Text(l.t("接入 Hermes Dashboard 或 API Server 开始对话", "Connect a Hermes Dashboard or API Server to start chatting"))
                 .font(.system(size: 13))
                 .foregroundStyle(HermesTheme.inkMuted)
-            Button {
+            HermesSurfaceButton(variant: .primary) {
                 showConnectSheet = true
             } label: {
                 Text(l.t("连接 Hermes", "Connect Hermes"))
                     .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(HermesTheme.bubbleUserInk)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 8)
-                    .background(HermesTheme.ink)
-                    .clipShape(Capsule())
             }
-            .buttonStyle(.plain)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -319,6 +338,7 @@ private struct PaneResizeHandle: View {
     enum Side { case left, right }
     let side: Side
     let onDragDelta: (CGFloat) -> Void
+    let onDragEnd: () -> Void
     let onDoubleClick: () -> Void
 
     @State private var isHovered = false
@@ -333,25 +353,34 @@ private struct PaneResizeHandle: View {
                 .fill(isDragging ? HermesTheme.accent600 : (isHovered ? HermesTheme.lineStrong : Color.clear))
                 .frame(width: 2)
                 .clipShape(Capsule())
+                .animation(.easeOut(duration: 0.14), value: isHovered)
         }
-        .frame(width: 6)
+        .frame(width: 8)
         .contentShape(Rectangle())
         .onHover { hovering in
-            isHovered = hovering
-            if hovering {
+            if hovering && !isHovered {
+                isHovered = true
                 NSCursor.resizeLeftRight.push()
-            } else {
+            } else if !hovering && isHovered {
+                isHovered = false
+                NSCursor.pop()
+            }
+        }
+        .onDisappear {
+            if isHovered {
+                isHovered = false
                 NSCursor.pop()
             }
         }
         .gesture(
-            DragGesture(minimumDistance: 2)
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
                     isDragging = true
                     onDragDelta(value.translation.width)
                 }
                 .onEnded { _ in
                     isDragging = false
+                    onDragEnd()
                 }
         )
         .onTapGesture(count: 2) {
@@ -368,6 +397,7 @@ extension Notification.Name {
     static let hermesOpenCreateGroup = Notification.Name("hermes.openCreateGroup")
     static let hermesExportCurrentChat = Notification.Name("hermes.exportCurrentChat")
     static let hermesFocusComposer = Notification.Name("hermes.focusComposer")
+    static let hermesOpenSettings = Notification.Name("hermes.openSettings")
 }
 
 // MARK: - App Entry Point
@@ -424,6 +454,13 @@ struct HermesBotMacApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1120, height: 740)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button(store.l10n.t("设置…", "Settings…")) {
+                    NotificationCenter.default.post(name: .hermesOpenSettings, object: nil)
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button(store.l10n.t("新建对话", "New Chat")) {
                     if let bot = store.selectedBot {
