@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var onSystemWake: (() -> Void)?
+    var onWillTerminate: (() -> Void)?
     private var lastWakeAt: Date = .distantPast
     private var isQuitting = false
 
@@ -41,6 +42,7 @@ final class HermesAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     func applicationWillTerminate(_ notification: Notification) {
         isQuitting = true
+        onWillTerminate?()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -214,6 +216,9 @@ struct HermesBotMacApp: App {
                 .task {
                     appDelegate.onSystemWake = { [store] in
                         Task { await store.handleSystemWake() }
+                    }
+                    appDelegate.onWillTerminate = { [store] in
+                        store.flushSaveNow()
                     }
                     await store.hydrate()
                 }

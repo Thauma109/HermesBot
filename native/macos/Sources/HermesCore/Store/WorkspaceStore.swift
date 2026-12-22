@@ -89,7 +89,7 @@ public final class WorkspaceStore {
         apiClient: any APIGatewayProtocol = HermesAPIClient(),
         keychain: KeychainStore = .shared,
         persistence: WorkspacePersistence = WorkspacePersistence(),
-        mediaStore: AuthenticatedMediaStore = AuthenticatedMediaStore()
+        mediaStore: AuthenticatedMediaStore = AuthenticatedMediaStore(diskDirectory: AuthenticatedMediaStore.defaultDiskCacheDirectory())
     ) {
         self.dashboardClient = dashboardClient
         self.groupClient = groupClient ?? (dashboardClient as? any GroupChatGatewayProtocol)
@@ -192,7 +192,26 @@ public final class WorkspaceStore {
 
     public func scheduleSave() {
         saveTask?.cancel()
-        let snapshot = PersistedWorkspace(
+        let snapshot = makePersistedSnapshot()
+        let storage = persistence
+        saveTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            try? await storage.save(snapshot)
+        }
+    }
+
+    public func flushSaveNow() {
+        saveTask?.cancel()
+        let snapshot = makePersistedSnapshot()
+        let storage = persistence
+        Task {
+            try? await storage.save(snapshot)
+        }
+    }
+
+    private func makePersistedSnapshot() -> PersistedWorkspace {
+        PersistedWorkspace(
             accounts: accounts,
             bots: bots,
             selectedBotId: selectedBotId,
@@ -200,12 +219,6 @@ public final class WorkspaceStore {
             sessionsByBot: sessionsByBot,
             preferences: preferences
         )
-        let storage = persistence
-        saveTask = Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled else { return }
-            try? await storage.save(snapshot)
-        }
     }
 
     private func trimMessagesForPersistence(_ input: [String: [ChatMessage]]) -> [String: [ChatMessage]] {

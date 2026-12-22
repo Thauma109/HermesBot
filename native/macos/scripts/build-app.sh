@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$MACOS_DIR/../.." && pwd)"
 
-APP_NAME="Hermes Bot"
+APP_NAME="${HERMES_APP_NAME:-Hermes Bot}"
 EXECUTABLE_NAME="HermesBotMac"
 BUNDLE_ID="com.thauma109.hermesbot.native"
 VERSION="${HERMES_NATIVE_VERSION:-0.1.0}"
@@ -13,13 +13,15 @@ BUILD_NUMBER="${HERMES_NATIVE_BUILD:-1}"
 
 SKIP_TESTS=0
 MAKE_DMG=0
+INSTALL_APPS=0
 
 for arg in "$@"; do
   case "$arg" in
     --skip-tests) SKIP_TESTS=1 ;;
     --dmg) MAKE_DMG=1 ;;
+    --install) INSTALL_APPS=1 ;;
     -h|--help)
-      echo "Usage: $0 [--skip-tests] [--dmg]"
+      echo "Usage: $0 [--skip-tests] [--dmg] [--install]"
       exit 0
       ;;
     *)
@@ -110,14 +112,37 @@ PLIST
 
 plutil -lint "$CONTENTS_DIR/Info.plist" >/dev/null
 
-# Ad-hoc local sign so macOS Keychain & Launch Services behave cleanly on local machines.
+# Prefer a stable code-signing identity (Developer ID / Apple Development) so macOS Keychain ACLs
+# bind to CFBundleIdentifier + certificate instead of a per-build ad-hoc CDHash.
+# This keeps saved Keychain refresh tokens & API keys seamless across rebuilds/updates.
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_DIR"
+  SIGN_ID="${HERMES_CODESIGN_IDENTITY:-}"
+  if [[ -z "$SIGN_ID" ]] && command -v security >/dev/null 2>&1; then
+    SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/ {print $2; exit}')"
+    if [[ -z "$SIGN_ID" ]]; then
+      SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}')"
+    fi
+  fi
+  if [[ -n "$SIGN_ID" ]]; then
+    echo "==> Signing with stable identity: $SIGN_ID"
+    codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+  else
+    echo "==> Warning: No Apple Development / Developer ID identity found; falling back to ad-hoc signing."
+    codesign --force --deep --sign - "$APP_DIR"
+  fi
   codesign --verify --deep --strict "$APP_DIR"
 fi
 
 APP_SIZE="$(du -sh "$APP_DIR" | awk '{print $1}')"
 echo "==> Built app bundle: $APP_DIR ($APP_SIZE)"
+
+if [[ "$INSTALL_APPS" -eq 1 ]]; then
+  INSTALL_DST="/Applications/$APP_NAME.app"
+  rm -rf "$INSTALL_DST"
+  cp -R "$APP_DIR" "$INSTALL_DST"
+  codesign --verify --deep --strict "$INSTALL_DST"
+  echo "==> Installed to: $INSTALL_DST"
+fi
 
 if [[ "$MAKE_DMG" -eq 1 ]]; then
   ARCH="$(uname -m)"
