@@ -7,6 +7,8 @@ public struct InspectorView: View {
     let bot: BotProfile
     @Binding var avatarEditorBot: BotProfile?
     @State private var selectedTab: InspectorTab = .sessions
+    @State private var renamingSession: SessionSummary?
+    @State private var renameDraft: String = ""
 
     private enum InspectorTab: String, CaseIterable, Identifiable {
         case sessions
@@ -34,6 +36,31 @@ public struct InspectorView: View {
             }
         }
         .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
+        .alert(
+            l.t("重命名会话", "Rename Session"),
+            isPresented: Binding(
+                get: { renamingSession != nil },
+                set: { if !$0 { renamingSession = nil } }
+            )
+        ) {
+            TextField(l.t("输入新标题", "Session title"), text: $renameDraft)
+            Button(l.t("取消", "Cancel"), role: .cancel) {
+                renamingSession = nil
+            }
+            Button(l.t("保存", "Save")) {
+                if let target = renamingSession {
+                    let nextTitle = renameDraft
+                    renamingSession = nil
+                    Task {
+                        do {
+                            try await store.renameSession(botId: bot.id, sessionId: target.id, newTitle: nextTitle)
+                        } catch {
+                            store.bannerError = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -61,8 +88,8 @@ public struct InspectorView: View {
                         .font(.system(size: 12))
                 }
                 .buttonStyle(.borderless)
-                .disabled(store.streamingBotIds.contains(bot.id))
-                .help(l.t("新建对话", "New session"))
+                .disabled(store.sessionCreationBlockedReason(for: bot.id) != nil)
+                .help(store.sessionCreationBlockedReason(for: bot.id) ?? l.t("新建对话", "New session"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -102,6 +129,11 @@ public struct InspectorView: View {
                             Task { await store.selectSession(botId: bot.id, sessionId: session.id) }
                         }
                         .contextMenu {
+                            Button(l.t("重命名会话…", "Rename Session…")) {
+                                renameDraft = session.title
+                                renamingSession = session
+                            }
+                            Divider()
                             Button(l.t("删除会话", "Delete Session"), role: .destructive) {
                                 Task { await store.deleteSession(botId: bot.id, sessionId: session.id) }
                             }

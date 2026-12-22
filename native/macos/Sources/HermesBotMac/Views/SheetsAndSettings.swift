@@ -19,6 +19,7 @@ public struct ConnectGatewaySheet: View {
     @State private var proxyMode: ProxyMode = .direct
     @State private var proxyURL: String = ""
     @State private var localEnv: LocalHermesEnvInfo?
+    @State private var electronGateways: [ElectronImportedGateway] = []
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
@@ -43,11 +44,48 @@ public struct ConnectGatewaySheet: View {
             }
             .pickerStyle(.segmented)
 
+            if !electronGateways.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(
+                        l.t("检测到旧版 Electron 网关元数据（不含密码/密文），可一键预填：", "Detected Electron gateway metadata (no secrets); click to pre-fill:"),
+                        systemImage: "arrow.triangle.2.circlepath.circle"
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(electronGateways) { item in
+                                Button {
+                                    applyImportedGateway(item)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: item.authMode == .dashboard ? "network" : "key")
+                                            .font(.system(size: 10.5))
+                                        Text(item.dashboardUser.map { "\(item.displayName) (\($0))" } ?? item.displayName)
+                                            .font(.system(size: 11.5))
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+            }
+
             Form {
                 if mode == .dashboard {
                     TextField(l.t("Dashboard 地址 (HTTPS)", "Dashboard URL (HTTPS)"), text: $baseURL, prompt: Text("https://hermes.example.com"))
                     TextField(l.t("用户名", "Username"), text: $username)
                     SecureField(l.t("密码", "Password"), text: $password)
+                    Picker(l.t("代理", "Proxy"), selection: $proxyMode) {
+                        Text(l.t("跟随系统代理 / 直连", "System Proxy / Direct")).tag(ProxyMode.direct)
+                        Text(l.t("自定义代理 (HTTP/SOCKS5)", "Custom Proxy")).tag(ProxyMode.custom)
+                    }
+                    if proxyMode == .custom {
+                        TextField(l.t("代理地址", "Proxy URL"), text: $proxyURL, prompt: Text("socks5://127.0.0.1:7890"))
+                    }
                 } else {
                     if let localEnv {
                         HStack {
@@ -115,16 +153,36 @@ public struct ConnectGatewaySheet: View {
         .frame(width: 470)
         .onAppear {
             localEnv = HermesValidation.detectLocalHermesEnv()
+            electronGateways = store.discoverElectronGateways()
         }
+    }
+
+    private func applyImportedGateway(_ item: ElectronImportedGateway) {
+        mode = item.authMode
+        baseURL = item.baseURL
+        displayName = item.displayName
+        if let user = item.dashboardUser {
+            username = user
+        }
+        if let model = item.model, !model.isEmpty {
+            modelName = model
+        }
+        errorMessage = nil
     }
 
     private func submit() {
         errorMessage = nil
         isSubmitting = true
+        let resolvedProxy = ProxyConfig(mode: proxyMode, url: proxyURL)
         Task {
             do {
                 if mode == .dashboard {
-                    try await store.connectDashboard(baseURL: baseURL, username: username, password: password)
+                    try await store.connectDashboard(
+                        baseURL: baseURL,
+                        username: username,
+                        password: password,
+                        proxy: resolvedProxy
+                    )
                 } else {
                     try await store.connectAPIKey(
                         baseURL: baseURL,
@@ -132,7 +190,7 @@ public struct ConnectGatewaySheet: View {
                         useLocalEnvKey: useLocalEnvKey,
                         displayName: displayName,
                         model: modelName,
-                        proxy: ProxyConfig(mode: proxyMode, url: proxyURL)
+                        proxy: resolvedProxy
                     )
                 }
                 dismiss()

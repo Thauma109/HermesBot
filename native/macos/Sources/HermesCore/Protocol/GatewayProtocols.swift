@@ -1,0 +1,86 @@
+import Foundation
+
+/// Protocol abstraction over `HermesDashboardClient` so `WorkspaceStore` can be deterministically
+/// tested against controlled mock gateways for concurrency & failure-injection matrices (HISTORY-1, CREATE-1, queues, 401 refresh).
+public protocol DashboardGatewayProtocol: Sendable {
+    func login(
+        baseURL rawBaseURL: String,
+        username: String,
+        password: String,
+        profile: String,
+        proxy: ProxyConfig
+    ) async throws -> DashboardLoginResult
+
+    func setAccess(_ access: DashboardAccess, for accountId: String) async
+    func clearAccount(_ accountId: String) async
+
+    func listProfiles(accountId: String, baseURL: String, proxy: ProxyConfig) async throws -> [BotProfile]
+    func listSessions(accountId: String, baseURL: String, profile: String, proxy: ProxyConfig) async throws -> [SessionSummary]
+    func getSessionMessagesPage(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        limit: Int,
+        offset: Int,
+        beforeCursor: String?,
+        proxy: ProxyConfig
+    ) async throws -> SessionMessagesPage
+
+    func updateSession(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        title: String?,
+        pinned: Bool?,
+        archived: Bool?,
+        proxy: ProxyConfig
+    ) async throws
+
+    func rewindSession(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        targetMessageId: Int,
+        preserveCompactionHandoff: Bool?,
+        proxy: ProxyConfig
+    ) async throws -> RewindSessionResult
+
+    func deleteSession(accountId: String, baseURL: String, profile: String, sessionId: String, proxy: ProxyConfig) async throws
+    func steerMessage(accountId: String, baseURL: String, profile: String, sessionId: String, text: String, proxy: ProxyConfig) async throws
+    func interruptSession(accountId: String, baseURL: String, profile: String, sessionId: String, proxy: ProxyConfig) async throws
+    func decideApproval(accountId: String, baseURL: String, profile: String, sessionId: String, approvalId: String, decision: ApprovalDecision, proxy: ProxyConfig) async throws
+    func decideClarify(accountId: String, baseURL: String, profile: String, sessionId: String, clarifyId: String, answer: String, proxy: ProxyConfig) async throws
+    func streamTurn(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String?,
+        text: String,
+        attachments: [AttachmentItem],
+        proxy: ProxyConfig,
+        onEvent: @escaping @Sendable (GatewayStreamEvent) -> Void
+    ) async throws
+}
+
+public protocol APIGatewayProtocol: Sendable {
+    func probe(baseURL rawBaseURL: String, apiKey: String?, proxy: ProxyConfig) async throws -> APIProbeResult
+    func listSessions(baseURL rawBaseURL: String, apiKey: String?, proxy: ProxyConfig) async throws -> [SessionSummary]
+    func stopRun(baseURL rawBaseURL: String, apiKey: String?, runId: String, proxy: ProxyConfig) async
+    func decideApproval(baseURL rawBaseURL: String, apiKey: String?, runId: String, approvalId: String, decision: ApprovalDecision, proxy: ProxyConfig) async throws
+    func streamChat(
+        baseURL rawBaseURL: String,
+        apiKey: String?,
+        sessionId: String?,
+        model: String,
+        history: [ChatMessage],
+        userText: String,
+        attachments: [AttachmentItem],
+        proxy: ProxyConfig,
+        onEvent: @escaping @Sendable (GatewayStreamEvent) -> Void
+    ) async throws
+}
+
+extension HermesAPIClient: APIGatewayProtocol {}
