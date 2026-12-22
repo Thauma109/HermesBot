@@ -1951,6 +1951,29 @@ public final class WorkspaceStore {
         }
     }
 
+    public func syncIntelligentUISkillToAllGateways() async -> (synced: Int, skipped: Int, failed: Int) {
+        var synced = 0
+        var skipped = 0
+        var failed = 0
+        for acc in accounts where acc.authMode == .dashboard && acc.signedIn && !acc.authExpired {
+            let profiles = Array(Set(bots.filter { $0.accountId == acc.id }.map(\.profileName)))
+            for profile in (profiles.isEmpty ? ["default"] : profiles) {
+                do {
+                    let updated = try await dashboardClient.syncIntelligentUISkill(
+                        accountId: acc.id,
+                        baseURL: acc.baseURL,
+                        profile: profile,
+                        proxy: acc.proxy
+                    )
+                    if updated { synced += 1 } else { skipped += 1 }
+                } catch {
+                    failed += 1
+                }
+            }
+        }
+        return (synced, skipped, failed)
+    }
+
     private func markAuthExpired(accountId: String, message: String) {
         guard let idx = accounts.firstIndex(where: { $0.id == accountId }) else { return }
         accounts[idx].authExpired = true

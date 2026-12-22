@@ -9,7 +9,7 @@ public enum MarkdownTableAlignment: String, Equatable, Sendable {
 public enum MarkdownBlock: Identifiable, Equatable, Sendable {
     case heading(id: Int, level: Int, text: String)
     case paragraph(id: Int, text: String)
-    case codeBlock(id: Int, language: String, code: String)
+    case codeBlock(id: Int, language: String, code: String, isClosed: Bool = true)
     case mathBlock(id: Int, latex: String)
     case table(id: Int, headers: [String], alignments: [MarkdownTableAlignment], rows: [[String]])
     case quote(id: Int, text: String)
@@ -20,7 +20,7 @@ public enum MarkdownBlock: Identifiable, Equatable, Sendable {
         switch self {
         case .heading(let id, _, _),
              .paragraph(let id, _),
-             .codeBlock(let id, _, _),
+             .codeBlock(let id, _, _, _),
              .mathBlock(let id, _),
              .table(let id, _, _, _),
              .quote(let id, _),
@@ -61,17 +61,19 @@ public enum HermesMarkdownParser {
                 let marker = String(trimmed.prefix(3))
                 let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 var codeLines: [String] = []
+                var closed = false
                 i += 1
                 while i < lines.count {
                     let candidate = lines[i].trimmingCharacters(in: .whitespaces)
                     if candidate.hasPrefix(marker) && candidate.dropFirst(3).trimmingCharacters(in: .whitespaces).isEmpty {
+                        closed = true
                         i += 1
                         break
                     }
                     codeLines.append(lines[i])
                     i += 1
                 }
-                blocks.append(.codeBlock(id: allocId(), language: lang, code: codeLines.joined(separator: "\n")))
+                blocks.append(.codeBlock(id: allocId(), language: lang, code: codeLines.joined(separator: "\n"), isClosed: closed))
                 continue
             }
 

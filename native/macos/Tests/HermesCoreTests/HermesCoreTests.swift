@@ -123,7 +123,7 @@ final class HermesCoreTests: XCTestCase {
         } else {
             XCTFail("Expected heading block")
         }
-        if case .codeBlock(_, let lang, let code) = blocks[3] {
+        if case .codeBlock(_, let lang, let code, _) = blocks[3] {
             XCTAssertEqual(lang, "swift")
             XCTAssertEqual(code, "let x = 42")
         } else {

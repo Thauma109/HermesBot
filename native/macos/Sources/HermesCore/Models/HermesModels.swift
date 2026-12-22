@@ -34,6 +34,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var sendOnEnter: Bool
     public var showToolProgressInInspector: Bool
     public var busySendMode: BusySendMode
+    public var intelligentUIEnabled: Bool
+    public var intelligentUIHtmlSandboxEnabled: Bool
 
     public init(
         language: AppLanguage = .system,
@@ -41,7 +43,9 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         smoothStreaming: Bool = true,
         sendOnEnter: Bool = true,
         showToolProgressInInspector: Bool = true,
-        busySendMode: BusySendMode = .queue
+        busySendMode: BusySendMode = .queue,
+        intelligentUIEnabled: Bool = true,
+        intelligentUIHtmlSandboxEnabled: Bool = true
     ) {
         self.language = language
         self.bubbleStyle = bubbleStyle
@@ -49,10 +53,13 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.sendOnEnter = sendOnEnter
         self.showToolProgressInInspector = showToolProgressInInspector
         self.busySendMode = busySendMode
+        self.intelligentUIEnabled = intelligentUIEnabled
+        self.intelligentUIHtmlSandboxEnabled = intelligentUIHtmlSandboxEnabled
     }
 
     private enum CodingKeys: String, CodingKey {
         case language, bubbleStyle, smoothStreaming, sendOnEnter, showToolProgressInInspector, busySendMode
+        case intelligentUIEnabled, intelligentUIHtmlSandboxEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -63,6 +70,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.sendOnEnter = try c.decodeIfPresent(Bool.self, forKey: .sendOnEnter) ?? true
         self.showToolProgressInInspector = try c.decodeIfPresent(Bool.self, forKey: .showToolProgressInInspector) ?? true
         self.busySendMode = try c.decodeIfPresent(BusySendMode.self, forKey: .busySendMode) ?? .queue
+        self.intelligentUIEnabled = try c.decodeIfPresent(Bool.self, forKey: .intelligentUIEnabled) ?? true
+        self.intelligentUIHtmlSandboxEnabled = try c.decodeIfPresent(Bool.self, forKey: .intelligentUIHtmlSandboxEnabled) ?? true
     }
 }
 

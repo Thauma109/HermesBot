@@ -707,7 +707,12 @@ private struct MessageRowView: View {
                         StreamingRevealMarkdownView(
                             fullText: message.text,
                             streaming: message.delivery == .streaming,
-                            smoothEnabled: smoothStreaming
+                            smoothEnabled: smoothStreaming,
+                            iuiEnabled: store.preferences.intelligentUIEnabled,
+                            iuiHtmlEnabled: store.preferences.intelligentUIHtmlSandboxEnabled,
+                            onSendPrompt: { prompt in
+                                store.sendMessage(botId: bot.id, rawText: prompt)
+                            }
                         )
                         .padding(.horizontal, 13)
                         .padding(.vertical, 10)
