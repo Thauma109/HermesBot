@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { cn } from '@/lib/cn'
 import {
   alignStreamBoundary,
+  fastForwardIntelligentUiFence,
   stepRevealViewport,
   stepSmoothStreamLength,
   STREAM_GROWTH_HOLD_MS,
@@ -19,17 +20,33 @@ export interface SmoothStreamState {
   isRevealing: boolean
 }
 
+function resolveNextStreamLength(
+  text: string,
+  current: number,
+  candidate: number,
+  fastForwardIui: boolean
+): number {
+  const aligned = alignStreamBoundary(text, current, candidate)
+  return fastForwardIui ? fastForwardIntelligentUiFence(text, current, aligned) : aligned
+}
+
 /**
  * Smoothly paces streaming text arrival on the rendering layer without touching store state.
  * Historical messages (streaming=false) and reduced-motion users bypass all timers with zero overhead.
  */
-export function useSmoothStreamText(text: string, streaming: boolean): SmoothStreamState {
+export function useSmoothStreamText(
+  text: string,
+  streaming: boolean,
+  fastForwardIui = false
+): SmoothStreamState {
   const reduced = prefersReducedMotion()
   const initialLength = () => {
     if (!streaming || reduced) return text.length
     // Switching back to an already half-streamed session should not replay history from char 0.
     if (text.length > STREAM_MOUNT_INSTANT_THRESHOLD) return text.length
-    return text.length > 0 ? alignStreamBoundary(text, 0, Math.min(text.length, 2)) : 0
+    return text.length > 0
+      ? resolveNextStreamLength(text, 0, Math.min(text.length, 2), fastForwardIui)
+      : 0
   }
 
   const [displayedLength, setDisplayedLength] = useState<number>(initialLength)
@@ -39,6 +56,8 @@ export function useSmoothStreamText(text: string, streaming: boolean): SmoothStr
   const prevTextRef = useRef(text)
   const streamingRef = useRef(streaming)
   streamingRef.current = streaming
+  const fastForwardIuiRef = useRef(fastForwardIui)
+  fastForwardIuiRef.current = fastForwardIui
 
   // Detect non-append mutations (reset, rewind, edit, or reduced-motion toggle) synchronously.
   const textReset =
@@ -91,7 +110,12 @@ export function useSmoothStreamText(text: string, streaming: boolean): SmoothStr
       lastTs = ts
       const finalizing = !streamingRef.current
       const candidate = stepSmoothStreamLength(currentDisplayed, currentTarget.length, dt, finalizing)
-      const next = alignStreamBoundary(currentTarget, currentDisplayed, candidate)
+      const next = resolveNextStreamLength(
+        currentTarget,
+        currentDisplayed,
+        candidate,
+        fastForwardIuiRef.current
+      )
 
       if (next !== currentDisplayed) {
         displayedRef.current = next
@@ -112,7 +136,7 @@ export function useSmoothStreamText(text: string, streaming: boolean): SmoothStr
         cancelAnimationFrame(rafId)
       }
     }
-  }, [text, streaming, reduced, textReset])
+  }, [text, streaming, reduced, textReset, fastForwardIui])
 
   const clampedLength = reduced || textReset ? text.length : Math.min(displayedLength, text.length)
   const hasBacklog = !reduced && clampedLength < text.length
@@ -127,7 +151,8 @@ export function useSmoothStreamText(text: string, streaming: boolean): SmoothStr
 /**
  * Downward soft-feather reveal viewport ("往下放淡").
  * Smoothly expands container height pixel-by-pixel with a bottom vertical feather mask while
- * streaming, then dissolves the mask and unmounts the wrapper cleanly when settled.
+ * streaming, then dissolves the mask and clears clipping styles cleanly when settled without
+ * remounting children (preserving interactive Intelligent UI state and sandboxed iframes).
  */
 export function StreamingRevealViewport({
   active,
@@ -138,6 +163,7 @@ export function StreamingRevealViewport({
 }) {
   const reduced = prefersReducedMotion()
   const [engaged, setEngaged] = useState(() => active && !reduced)
+  const [everEngaged, setEverEngaged] = useState(() => active && !reduced)
   const [enteredOnce] = useState(() => active && !reduced)
 
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -151,6 +177,7 @@ export function StreamingRevealViewport({
     lastTargetHeight: 0,
     lastGrowthTs: 0,
     initialized: false,
+    hasSettledOnce: false,
     rafId: null as number | null,
     lastTs: 0
   })
@@ -158,8 +185,14 @@ export function StreamingRevealViewport({
   // Engage immediately when streaming activates; disengagement waits until height & feather settle.
   useLayoutEffect(() => {
     if (active && !reduced) {
+      setEverEngaged(true)
       setEngaged(true)
     } else if (reduced) {
+      if (viewportRef.current) {
+        viewportRef.current.style.height = ''
+        viewportRef.current.style.removeProperty('--stream-feather')
+      }
+      motionRef.current.initialized = false
       setEngaged(false)
     }
   }, [active, reduced])
@@ -176,8 +209,9 @@ export function StreamingRevealViewport({
     const motion = motionRef.current
     if (!motion.initialized) {
       // Seed height smoothly from current height (or 0 for brand-new bubbles).
+      // If re-engaging after a previous settle, preserve current height to avoid collapsing visible content.
       const initialHeight = content.scrollHeight
-      motion.height = initialHeight > 80 ? initialHeight : 0
+      motion.height = motion.hasSettledOnce || initialHeight > 80 ? initialHeight : 0
       motion.lastTargetHeight = initialHeight
       motion.lastGrowthTs = typeof performance !== 'undefined' ? performance.now() : 0
       motion.featherPx = 0
@@ -230,6 +264,7 @@ export function StreamingRevealViewport({
         vp.style.height = ''
         vp.style.removeProperty('--stream-feather')
         motion.initialized = false
+        motion.hasSettledOnce = true
         setEngaged(false)
         return
       }
@@ -265,17 +300,20 @@ export function StreamingRevealViewport({
     }
   }, [engaged, active])
 
-  if (!engaged || reduced) {
+  // Historical messages and reduced-motion mounts never wrap with extra DOM.
+  // Once a message has streamed, keep the wrapper DOM node structure after settling
+  // so React does not unmount/remount children (e.g. Intelligent UI iframes or widget state).
+  if (!everEngaged) {
     return <>{children}</>
   }
 
   return (
     <div
       ref={viewportRef}
-      data-streaming-reveal=""
+      data-streaming-reveal={engaged ? '' : undefined}
       className={cn(
-        'stream-reveal-viewport stream-reveal-feather',
-        enteredOnce && 'stream-reveal-enter'
+        engaged && 'stream-reveal-viewport stream-reveal-feather',
+        engaged && enteredOnce && 'stream-reveal-enter'
       )}
     >
       <div ref={contentRef}>{children}</div>

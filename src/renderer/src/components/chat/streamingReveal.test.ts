@@ -5,6 +5,7 @@ import type { ChatMessage } from '@/types'
 import { MessageBubble } from './MessageBubble'
 import {
   alignStreamBoundary,
+  fastForwardIntelligentUiFence,
   stabilizeStreamingMarkdown,
   stepRevealViewport,
   stepSmoothStreamLength,
@@ -54,6 +55,27 @@ describe('streamingReveal pacing and boundary helpers', () => {
     // Very long uninterrupted token does not jump far ahead.
     const longToken = 'a'.repeat(40)
     expect(alignStreamBoundary(longToken, 0, 5)).toBe(5)
+  })
+
+  it('fast-forwards Intelligent UI fences without skipping surrounding prose or normal code blocks', () => {
+    const unclosedHtml = '先看效果：\n```iui-html\n<div><h1>Hello</h1></div>'
+    // Prose before the fence still paces normally.
+    expect(fastForwardIntelligentUiFence(unclosedHtml, 0, 3)).toBe(3)
+    expect(fastForwardIntelligentUiFence(unclosedHtml, 3, 6)).toBe(6)
+    // Entering the opening ```iui-html fence jumps immediately to the latest streamed offset.
+    expect(fastForwardIntelligentUiFence(unclosedHtml, 6, 8)).toBe(unclosedHtml.length)
+
+    const closedWithTail = '前面\n```iui\n<Card title="Demo" />\n```\n后面还有文字'
+    const fenceEnd = closedWithTail.indexOf('后面还有文字')
+    // Entering the closed ```iui fence jumps to right after the closing fence line.
+    expect(fastForwardIntelligentUiFence(closedWithTail, 3, 5)).toBe(fenceEnd)
+    // Trailing prose after the fence resumes normal pacing.
+    expect(fastForwardIntelligentUiFence(closedWithTail, fenceEnd, fenceEnd + 2)).toBe(fenceEnd + 2)
+
+    const regularCode = '示例：\n```ts\nconst marker = "```iui"\nconst x = 1\n```'
+    // Ordinary code blocks (even mentioning ```iui in a string) keep normal pacing.
+    expect(fastForwardIntelligentUiFence(regularCode, 4, 8)).toBe(8)
+    expect(fastForwardIntelligentUiFence(regularCode, 10, 20)).toBe(20)
   })
 })
 
@@ -120,6 +142,9 @@ describe('stabilizeStreamingMarkdown', () => {
     const code = '说明\n```ts\nconst x = `unclosed **bold'
     expect(stabilizeStreamingMarkdown(code)).toBe(code)
 
+    const iuiCode = '说明\n```iui\n<Card title="**open'
+    expect(stabilizeStreamingMarkdown(iuiCode)).toBe(iuiCode)
+
     const math = '公式\n$$\na * b + **c'
     expect(stabilizeStreamingMarkdown(math)).toBe(math)
 
@@ -159,6 +184,27 @@ describe('MessageBubble & CSS integration', () => {
     expect(html).not.toContain('data-streaming-reveal')
     expect(html).toContain('第二段')
     expect(html).toContain('<strong')
+  })
+
+  it('renders Intelligent UI blocks cleanly inside MessageBubble alongside streaming reveal props', () => {
+    const iuiMsg: ChatMessage = {
+      ...botMsg,
+      id: 'hermes_stream_iui_1',
+      text: '交互卡片：\n\n```iui\n<Card title="Demo"><Text>Hello IUI</Text></Card>\n```'
+    }
+    const html = renderToStaticMarkup(createElement(MessageBubble, {
+      message: iuiMsg,
+      botPlatform: 'hermes',
+      hasHermesFace: true,
+      botActiveSessionId: 'sess-1',
+      botProfileMissing: false,
+      canWriteGateway: true,
+      isFirstInRun: true,
+      isLastInRun: true,
+      streaming: true
+    }))
+    expect(html).toContain('data-iui-native')
+    expect(html).toContain('Hello IUI')
   })
 
   it('defines downward feather mask CSS and respects prefers-reduced-motion', async () => {

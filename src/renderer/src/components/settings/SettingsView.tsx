@@ -13,6 +13,7 @@ import { useT } from '@/lib/i18n'
 import { useBotStore } from '@/store/botStore'
 import { HERMES_BUSY_SEND_MODES, HERMES_TIMELINE_COLORS, usePrefsStore, type Locale, type ThemePref } from '@/store/prefsStore'
 import { HermesBubblePreferences } from './HermesBubblePreferences'
+import { IntelligentUiSettings } from './IntelligentUiSettings'
 
 function AppearanceSettings() {
   const t = useT()
@@ -38,6 +39,7 @@ function AppearanceSettings() {
   return (
     <div className="card-surface divide-y-[0.5px] divide-[var(--settings-edge)]">
       <HermesBubblePreferences />
+      <IntelligentUiSettings />
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
         <div>
           <p className="text-[13.5px] font-medium text-ink">{t('聊天时间线颜色')}</p>

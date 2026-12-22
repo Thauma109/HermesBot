@@ -65,6 +65,66 @@ export function alignStreamBoundary(text: string, current: number, candidate: nu
   return Math.min(idx, text.length)
 }
 
+const INTELLIGENT_UI_FENCE_LANG_RE = /^(?:iui(?:-html)?|intelligent-ui(?:-html)?)(?:\s|$)/i
+
+/**
+ * Fast-forwards revealed slices across Intelligent UI fenced code blocks (`iui`, `iui-html`,
+ * `intelligent-ui`, `intelligent-ui-html`) once the cursor enters an opening fence.
+ * This avoids flashing a broken regular code block for partial fence headers (e.g. ```iui-h),
+ * skips 60fps re-parsing of incomplete JSX, and removes catch-up lag before HTML sandboxes close,
+ * while preserving smooth character pacing for surrounding prose and ordinary code blocks.
+ */
+export function fastForwardIntelligentUiFence(
+  text: string,
+  current: number,
+  candidate: number
+): number {
+  if (candidate <= current) return Math.min(current, text.length)
+  if (candidate >= text.length) return text.length
+
+  let offset = 0
+  let fence: string | undefined
+  let fenceIsIui = false
+  let fenceStart = -1
+
+  while (offset < text.length) {
+    const nl = text.indexOf('\n', offset)
+    const lineEnd = nl === -1 ? text.length : nl
+    const nextOffset = nl === -1 ? text.length : nl + 1
+    const line = text.slice(offset, lineEnd).replace(/\r$/, '')
+
+    if (fence) {
+      if (closesCodeFence(line, fence)) {
+        if (fenceIsIui && candidate > fenceStart && candidate < nextOffset) {
+          return nextOffset
+        }
+        fence = undefined
+        fenceIsIui = false
+        fenceStart = -1
+      }
+    } else {
+      const opened = codeFence(line)
+      if (opened) {
+        fence = opened[1]
+        const info = opened[2]?.trim() ?? ''
+        fenceIsIui = INTELLIGENT_UI_FENCE_LANG_RE.test(info)
+        fenceStart = offset
+      }
+    }
+
+    if (!fenceIsIui && nextOffset >= candidate) {
+      return candidate
+    }
+    offset = nextOffset
+  }
+
+  if (fence && fenceIsIui && candidate > fenceStart) {
+    return text.length
+  }
+
+  return candidate
+}
+
 export interface RevealViewportStep {
   height: number
   featherPx: number

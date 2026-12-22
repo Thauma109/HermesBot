@@ -20,7 +20,11 @@ const richMarkdownPattern = /[$\\*_`#•\-|>~\[\]]|(?:^|\n)\s*\d+\.|https?:\/\//
 const mediaDirectivePattern = /(?:^|\n)\s*MEDIA:/i
 
 export const MarkdownPreview = memo(function MarkdownPreview({ text }: { text: string }) {
-  const snippet = text.slice(0, 600)
+  const withoutIui = text.replace(
+    /(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]*(?:iui(?:-html)?|intelligent-ui(?:-html)?)\b[^\n]*\n[\s\S]*?(?:\n[ \t]*(?:`{3,}|~{3,})[ \t]*(?=\n|$)|$)/gi,
+    '\n[Intelligent UI]\n'
+  )
+  const snippet = withoutIui.slice(0, 600)
     .replace(/^[ \t]*(?:#{1,6}|>+|[-+*]|\d+[.)])[ \t]+/gm, '')
     .replace(/[ \t]*\r?\n\s*/g, ' ')
     .trim()
@@ -36,7 +40,9 @@ export const MarkdownText = memo(function MarkdownText({
   hermesImages,
   assistantMessageId,
   messageScope,
-  contrastBubble = false
+  contrastBubble = false,
+  intelligentUi = false,
+  onSendPrompt
 }: {
   text: string
   className?: string
@@ -47,6 +53,8 @@ export const MarkdownText = memo(function MarkdownText({
   assistantMessageId?: string
   messageScope?: string
   contrastBubble?: boolean
+  intelligentUi?: boolean
+  onSendPrompt?: (prompt: string) => void
 }) {
   const normalized = hermesImages && (text.includes('MEDIA:') || /media:/i.test(text))
     ? formatHermesImageDirectives(text)
@@ -108,6 +116,8 @@ export const MarkdownText = memo(function MarkdownText({
             onLinkClick={onLinkClick}
             renderHermesImages={Boolean(hermesImages)}
             contrastBubble={contrastBubble}
+            intelligentUi={intelligentUi}
+            onSendPrompt={onSendPrompt}
           />
         ))}
       </HermesImages.Provider>
