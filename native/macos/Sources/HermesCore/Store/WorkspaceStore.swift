@@ -38,6 +38,8 @@ public final class WorkspaceStore {
     public var rewindingScopes: Set<String> = []
     public var bannerError: String?
     public var isSyncingGateways: Bool = false
+    public let voiceController = VoiceInputController()
+    public let speechController = SpeechPlaybackController()
 
     // Concurrency guards (mirrors docs/architecture.md HISTORY-1, CREATE-1, loginVersion fencing & ReplyWatchdog)
     private var loginVersions: [String: UInt64] = [:]
@@ -217,6 +219,7 @@ public final class WorkspaceStore {
     public func bumpLoginVersion(for accountId: String) -> UInt64 {
         let next = (loginVersions[accountId] ?? 0) &+ 1
         loginVersions[accountId] = next
+        speechController.handleAccountChanged(accountId: accountId, currentLoginVersion: next)
         return next
     }
 
@@ -381,6 +384,8 @@ public final class WorkspaceStore {
     }
 
     public func deleteGateway(accountId: String) async {
+        voiceController.cancel()
+        speechController.stop()
         bumpLoginVersion(for: accountId)
         historyGuard.resetAccount(accountId)
         failQueuedSends(forAccount: accountId, reason: l10n.t("网关已移除，消息未发送", "Gateway removed; message not sent"))
@@ -1949,6 +1954,56 @@ public final class WorkspaceStore {
         } catch {
             bannerError = error.localizedDescription
         }
+    }
+
+    // MARK: - Voice Input & TTS Playback Helpers (Phase 5)
+
+    public func toggleVoiceInput(botId: String, onTranscript: @escaping (String) -> Void) {
+        if voiceController.isRecording {
+            Task { await voiceController.stopAndFinish(gateway: dashboardClient) }
+            return
+        }
+        guard let bot = bots.first(where: { $0.id == botId }),
+              let acc = account(for: bot),
+              acc.authMode == .dashboard else {
+            bannerError = l10n.t("语音输入需要连接 Hermes Dashboard 网关", "Voice input requires a Hermes Dashboard gateway")
+            return
+        }
+        Task {
+            await voiceController.startRecording(
+                accountId: acc.id,
+                baseURL: acc.baseURL,
+                profile: bot.profileName,
+                proxy: acc.proxy,
+                gateway: dashboardClient,
+                onFinal: onTranscript
+            )
+        }
+    }
+
+    public func retryCachedVoiceTranscription() {
+        Task { await voiceController.retryCachedWAV(gateway: dashboardClient) }
+    }
+
+    public func toggleSpeakMessage(botId: String, message: ChatMessage) {
+        guard let bot = bots.first(where: { $0.id == botId }),
+              let acc = account(for: bot),
+              acc.authMode == .dashboard else { return }
+        let version = currentLoginVersion(for: acc.id)
+        speechController.toggleSpeak(
+            messageId: message.id,
+            text: message.text,
+            accountId: acc.id,
+            loginVersion: version,
+            baseURL: acc.baseURL,
+            profile: bot.profileName,
+            proxy: acc.proxy,
+            gateway: dashboardClient,
+            isLoginStillCurrent: { [weak self] in
+                guard let self else { return false }
+                return self.isLoginCurrent(accountId: acc.id, version: version)
+            }
+        )
     }
 
     public func syncIntelligentUISkillToAllGateways() async -> (synced: Int, skipped: Int, failed: Int) {

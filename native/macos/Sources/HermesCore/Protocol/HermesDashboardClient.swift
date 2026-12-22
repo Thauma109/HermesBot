@@ -1525,6 +1525,92 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
         }
     }
 
+    // MARK: - Voice Transcription & Speech Synthesis (Phase 5)
+
+    public func speakText(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        text: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> (data: Data, mimeType: String) {
+        let verifiedBase = try HermesValidation.normalizeDashboardURL(baseURL)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw HermesError(message: "请输入要朗读的文本", statusCode: 400)
+        }
+        let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
+        return try await withFreshAuth(accountId: accountId, baseURL: verifiedBase, proxy: proxy) { token in
+            let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 45)
+            defer { session.invalidateAndCancel() }
+            let res = try await jsonRequest(
+                session: session,
+                url: "\(verifiedBase)/api/audio/speak?profile=\(encodedProfile)",
+                method: "POST",
+                headers: ["Authorization": "Bearer \(token)"],
+                body: ["text": String(trimmed.prefix(SpeechChunker.defaultLimit))]
+            )
+            let dataUrl = JSONHelper.str(res["data_url"])
+            guard let decoded = PCMAndWAVEncoder.decodeAudioDataURL(dataUrl) else {
+                throw HermesError(message: "网关未返回有效的语音音频", statusCode: 502)
+            }
+            return (decoded.data, decoded.mimeType)
+        }
+    }
+
+    public func transcribeAudio(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        wavData: Data,
+        mimeType: String = "audio/wav",
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> String {
+        let verifiedBase = try HermesValidation.normalizeDashboardURL(baseURL)
+        guard !wavData.isEmpty else {
+            throw HermesError(message: "音频数据为空", statusCode: 400)
+        }
+        let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
+        let dataUrl = "data:\(mimeType);base64,\(wavData.base64EncodedString())"
+        return try await withFreshAuth(accountId: accountId, baseURL: verifiedBase, proxy: proxy) { token in
+            let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 60)
+            defer { session.invalidateAndCancel() }
+            let res = try await jsonRequest(
+                session: session,
+                url: "\(verifiedBase)/api/audio/transcribe?profile=\(encodedProfile)",
+                method: "POST",
+                headers: ["Authorization": "Bearer \(token)"],
+                body: ["data_url": dataUrl, "mime_type": mimeType]
+            )
+            return JSONHelper.str(res["transcript"] ?? res["text"])
+        }
+    }
+
+    public func openVoiceTranscribeSocket(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> (session: URLSession, wsTask: URLSessionWebSocketTask) {
+        let verifiedBase = try HermesValidation.normalizeDashboardURL(baseURL)
+        let token = try await validAccessToken(accountId: accountId, baseURL: verifiedBase, proxy: proxy)
+        guard var comps = URLComponents(string: "\(verifiedBase)/api/audio/transcribe-stream") else {
+            throw HermesError(message: "无效的语音流地址")
+        }
+        comps.scheme = (comps.scheme == "http") ? "ws" : "wss"
+        comps.queryItems = [URLQueryItem(name: "profile", value: profile)]
+        guard let wsURL = comps.url else {
+            throw HermesError(message: "无法构建语音流地址")
+        }
+        let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 20)
+        var req = URLRequest(url: wsURL)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let wsTask = session.webSocketTask(with: req)
+        wsTask.maximumMessageSize = 2 * 1024 * 1024
+        wsTask.resume()
+        return (session, wsTask)
+    }
+
     private static func isListScopeFallbackError(_ error: HermesError) -> Bool {
         error.code == "invalid_params"
             || error.statusCode == -32602

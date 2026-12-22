@@ -448,6 +448,58 @@ public struct ChatView: View {
                 }
             }
 
+            if store.voiceController.isRecording || store.voiceController.isTranscribing || store.voiceController.cachedRetryWAVData != nil {
+                HStack(spacing: 8) {
+                    if store.voiceController.isRecording {
+                        Circle().fill(.red).frame(width: 8, height: 8)
+                        Text(store.voiceController.partialTranscript.isEmpty
+                             ? l.t("正在聆听…", "Listening…")
+                             : store.voiceController.partialTranscript)
+                            .font(.system(size: 12))
+                            .lineLimit(2)
+                        Spacer()
+                        ProgressView(value: Double(store.voiceController.audioLevel))
+                            .frame(width: 54)
+                        Button(l.t("完成", "Done")) {
+                            store.toggleVoiceInput(botId: bot.id) { text in
+                                draftText = draftText.isEmpty ? text : "\(draftText) \(text)"
+                            }
+                        }
+                        .controlSize(.small)
+                        Button(l.t("取消", "Cancel")) {
+                            store.voiceController.cancel()
+                        }
+                        .controlSize(.small)
+                    } else if store.voiceController.isTranscribing {
+                        ProgressView().controlSize(.mini)
+                        Text(l.t("正在转写语音…", "Transcribing voice…"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    } else if store.voiceController.cachedRetryWAVData != nil {
+                        Image(systemName: "waveform.badge.exclamationmark").foregroundStyle(.orange)
+                        Text(store.voiceController.errorMessage ?? l.t("语音转写失败", "Voice transcription failed"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(l.t("重试转写", "Retry")) {
+                            store.retryCachedVoiceTranscription()
+                        }
+                        .controlSize(.small)
+                        Button {
+                            store.voiceController.cachedRetryWAVData = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.accentColor.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
             HStack(alignment: .bottom, spacing: 8) {
                 Button {
                     pickAttachments()
@@ -458,6 +510,21 @@ public struct ChatView: View {
                 }
                 .buttonStyle(.borderless)
                 .help(l.t("添加图片或文件", "Attach image or file"))
+
+                if account?.authMode == .dashboard {
+                    Button {
+                        store.toggleVoiceInput(botId: bot.id) { text in
+                            draftText = draftText.isEmpty ? text : "\(draftText) \(text)"
+                        }
+                    } label: {
+                        Image(systemName: store.voiceController.isRecording ? "mic.circle.fill" : "mic")
+                            .font(.system(size: 14))
+                            .foregroundStyle(store.voiceController.isRecording ? .red : .primary)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(store.voiceController.isRecording ? l.t("停止录音并转写", "Stop & transcribe") : l.t("语音输入", "Voice input"))
+                }
 
                 ZStack(alignment: .topLeading) {
                     if draftText.isEmpty {
@@ -783,6 +850,19 @@ private struct MessageRowView: View {
                                 .foregroundStyle(.secondary)
                         }
                         if !message.text.isEmpty {
+                            if !isUser && store.account(for: bot)?.authMode == .dashboard {
+                                let speaking = store.speechController.isActive(for: message.id)
+                                Button {
+                                    store.toggleSpeakMessage(botId: bot.id, message: message)
+                                } label: {
+                                    Image(systemName: speaking ? "stop.circle.fill" : "speaker.wave.2")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(speaking ? Color.accentColor : Color.secondary.opacity(0.6))
+                                }
+                                .buttonStyle(.plain)
+                                .help(speaking ? l10n.t("停止朗读", "Stop speaking") : l10n.t("朗读此回复", "Read aloud"))
+                            }
+
                             Button {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(message.text, forType: .string)
