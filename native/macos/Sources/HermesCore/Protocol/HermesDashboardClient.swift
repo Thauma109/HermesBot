@@ -1338,6 +1338,153 @@ public actor HermesDashboardClient: DashboardGatewayProtocol {
         }
     }
 
+    // MARK: - Authenticated Media, Subagents & Background Processes (Phase 2)
+
+    /// Fetches authenticated chat images or downloadable files from the same Dashboard origin.
+    /// Rejects off-origin URLs so Bearer tokens are never leaked to external hosts.
+    public func fetchChatMedia(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        remotePath: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> Data {
+        let verifiedBase = try HermesValidation.normalizeDashboardURL(baseURL)
+        let trimmed = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw HermesError(message: "媒体路径为空", statusCode: 400)
+        }
+
+        let targetURLString: String
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            guard let baseU = URL(string: verifiedBase),
+                  let reqU = URL(string: trimmed),
+                  baseU.scheme?.lowercased() == reqU.scheme?.lowercased(),
+                  baseU.host?.lowercased() == reqU.host?.lowercased(),
+                  baseU.port == reqU.port else {
+                throw HermesError(message: "已拦截非同源媒体请求以保护网关凭据", statusCode: 403)
+            }
+            targetURLString = reqU.absoluteString
+        } else if trimmed.hasPrefix("/api/") {
+            let separator = trimmed.contains("?") ? "&" : "?"
+            let encodedProfile = profile.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profile
+            targetURLString = trimmed.contains("profile=")
+                ? "\(verifiedBase)\(trimmed)"
+                : "\(verifiedBase)\(trimmed)\(separator)profile=\(encodedProfile)"
+        } else {
+            var comps = URLComponents(string: "\(verifiedBase)/api/chat/image")!
+            comps.queryItems = [
+                URLQueryItem(name: "profile", value: profile),
+                URLQueryItem(name: "path", value: trimmed)
+            ]
+            targetURLString = comps.url!.absoluteString
+        }
+
+        return try await withFreshAuth(accountId: accountId, baseURL: verifiedBase, proxy: proxy) { token in
+            let session = try HermesSessionFactory.makeSession(proxy: proxy, timeoutInterval: 45)
+            defer { session.invalidateAndCancel() }
+            guard let url = URL(string: targetURLString) else {
+                throw HermesError(message: "无效的媒体地址", statusCode: 400)
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await session.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 401 {
+                throw HermesError(message: "登录已过期", statusCode: 401, isAuthExpired: true)
+            }
+            guard (200..<300).contains(status), !data.isEmpty else {
+                throw HermesError(message: "加载媒体失败 (HTTP \(status))", statusCode: status)
+            }
+            return data
+        }
+    }
+
+    public func getSessionSubagents(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> [SubagentView] {
+        guard !sessionId.hasPrefix("draft-") else { return [] }
+        let res = try await callSocketWithAuthRetry(
+            accountId: accountId,
+            baseURL: baseURL,
+            proxy: proxy,
+            method: "subagent.list",
+            params: ["profile": profile, "session_id": sessionId]
+        )
+        return JSONHelper.array(res["subagents"]).map(JSONHelper.dict).compactMap { row in
+            let sid = JSONHelper.str(row["subagent_id"] ?? row["id"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sid.isEmpty else { return nil }
+            let goal = JSONHelper.str(row["goal"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let status = JSONHelper.str(row["status"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return SubagentView(
+                id: sid,
+                subagentId: sid,
+                delegationId: JSONHelper.str(row["delegation_id"]).isEmpty ? nil : JSONHelper.str(row["delegation_id"]),
+                goal: goal.isEmpty ? "子代理任务" : goal,
+                status: status.isEmpty ? "unknown" : status,
+                model: JSONHelper.str(row["model"]).isEmpty ? nil : JSONHelper.str(row["model"]),
+                toolCount: JSONHelper.int(row["tool_count"]),
+                lastTool: JSONHelper.str(row["tool_name"] ?? row["last_tool"]).isEmpty ? nil : JSONHelper.str(row["tool_name"] ?? row["last_tool"]),
+                result: JSONHelper.str(row["summary"] ?? row["result"]).isEmpty ? nil : JSONHelper.str(row["summary"] ?? row["result"])
+            )
+        }
+    }
+
+    public func getBackgroundProcesses(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws -> [BackgroundProcessView] {
+        guard !sessionId.hasPrefix("draft-") else { return [] }
+        let res = try await callSocketWithAuthRetry(
+            accountId: accountId,
+            baseURL: baseURL,
+            proxy: proxy,
+            method: "process.list",
+            params: ["profile": profile, "session_id": sessionId]
+        )
+        return JSONHelper.array(res["processes"] ?? res["items"]).map(JSONHelper.dict).compactMap { row in
+            let pidStr = JSONHelper.str(row["id"] ?? row["process_id"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !pidStr.isEmpty else { return nil }
+            let cmd = JSONHelper.str(row["command"] ?? row["cmd"])
+            let status = JSONHelper.str(row["status"])
+            let log = JSONHelper.str(row["output"] ?? row["log"] ?? row["tail"])
+            return BackgroundProcessView(
+                id: pidStr,
+                command: cmd.isEmpty ? pidStr : cmd,
+                status: status.isEmpty ? "running" : status,
+                pid: JSONHelper.int(row["pid"]),
+                startedAt: JSONHelper.date(row["started_at"]),
+                logTail: log.isEmpty ? nil : String(log.suffix(4000))
+            )
+        }
+    }
+
+    public func stopBackgroundProcess(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        sessionId: String,
+        processId: String,
+        proxy: ProxyConfig = ProxyConfig()
+    ) async throws {
+        guard !sessionId.hasPrefix("draft-"), !processId.isEmpty else { return }
+        _ = try await callSocketWithAuthRetry(
+            accountId: accountId,
+            baseURL: baseURL,
+            proxy: proxy,
+            method: "process.stop",
+            params: ["profile": profile, "session_id": sessionId, "process_id": processId]
+        )
+    }
+
     private static func isListScopeFallbackError(_ error: HermesError) -> Bool {
         error.code == "invalid_params"
             || error.statusCode == -32602

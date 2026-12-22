@@ -33,6 +33,12 @@ public struct HermesMarkdownView: View {
                 case .codeBlock(_, let language, let code):
                     CodeBlockCard(language: language, code: code, isUserBubble: isUserBubble)
 
+                case .mathBlock(_, let latex):
+                    MathBlockCard(latex: latex, isUserBubble: isUserBubble)
+
+                case .table(_, let headers, let alignments, let rows):
+                    MarkdownTableCard(headers: headers, alignments: alignments, rows: rows, isUserBubble: isUserBubble)
+
                 case .quote(_, let content):
                     HStack(alignment: .top, spacing: 8) {
                         RoundedRectangle(cornerRadius: 1.5)
@@ -80,13 +86,113 @@ public struct HermesMarkdownView: View {
     }
 
     private func inlineMarkdown(_ raw: String) -> Text {
+        let withMath = LaTeXFormatter.renderInlineMathInProse(raw)
         if let attributed = try? AttributedString(
-            markdown: raw,
+            markdown: withMath,
             options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
             return Text(attributed)
         }
-        return Text(raw)
+        return Text(withMath)
+    }
+}
+
+private struct MathBlockCard: View {
+    let latex: String
+    let isUserBubble: Bool
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("LaTeX")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(latex, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
+                } label: {
+                    Label(copied ? "Copied" : "Copy TeX", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(LaTeXFormatter.renderMath(latex))
+                    .font(.system(size: 15, design: .serif))
+                    .italic()
+                    .foregroundStyle(isUserBubble ? Color.white : Color.primary)
+                    .textSelection(.enabled)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(isUserBubble ? Color.black.opacity(0.2) : Color.primary.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+}
+
+private struct MarkdownTableCard: View {
+    let headers: [String]
+    let alignments: [MarkdownTableAlignment]
+    let rows: [[String]]
+    let isUserBubble: Bool
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: true) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(Array(headers.enumerated()), id: \.offset) { colIdx, header in
+                        tableCell(header, colIdx: colIdx, isHeader: true)
+                    }
+                }
+                .background(Color.primary.opacity(isUserBubble ? 0.16 : 0.06))
+
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                    Divider()
+                    GridRow {
+                        ForEach(Array(row.enumerated()), id: \.offset) { colIdx, cell in
+                            tableCell(cell, colIdx: colIdx, isHeader: false)
+                        }
+                    }
+                    .background(rowIdx % 2 == 1 ? Color.primary.opacity(0.025) : Color.clear)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+            )
+        }
+    }
+
+    private func tableCell(_ raw: String, colIdx: Int, isHeader: Bool) -> some View {
+        let align = colIdx < alignments.count ? alignments[colIdx] : .leading
+        let frameAlign: Alignment = align == .center ? .center : (align == .trailing ? .trailing : .leading)
+        let formatted = LaTeXFormatter.renderInlineMathInProse(raw)
+        let textView: Text = {
+            if let attr = try? AttributedString(markdown: formatted, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+                return Text(attr)
+            }
+            return Text(formatted)
+        }()
+        return textView
+            .font(.system(size: 12.5, weight: isHeader ? .semibold : .regular))
+            .foregroundStyle(isUserBubble ? Color.white : Color.primary)
+            .textSelection(.enabled)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(minWidth: 68, alignment: frameAlign)
     }
 }
 

@@ -124,6 +124,43 @@ public enum DashboardFrameParser {
                 status: status,
                 summary: summary
             ))
+        case "subagent.spawn_requested", "subagent.start", "subagent.progress",
+             "subagent.thinking", "subagent.tool", "subagent.complete":
+            let delegationId = JSONHelper.str(data["delegation_id"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let taskIndex = JSONHelper.int(data["task_index"])
+            let rawSubagentId = JSONHelper.str(data["subagent_id"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let subagentId: String
+            if !rawSubagentId.isEmpty {
+                subagentId = rawSubagentId
+            } else if !delegationId.isEmpty, let taskIndex {
+                subagentId = "\(delegationId):\(taskIndex)"
+            } else if let taskIndex {
+                subagentId = "subagent-\(taskIndex)"
+            } else {
+                return nil
+            }
+            let defaultStatus: String
+            switch frame.eventType {
+            case "subagent.spawn_requested": defaultStatus = "queued"
+            case "subagent.complete": defaultStatus = "completed"
+            default: defaultStatus = "running"
+            }
+            let statusStr = JSONHelper.str(data["status"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let goalStr = JSONHelper.str(data["goal"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let modelStr = JSONHelper.str(data["model"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let lastToolStr = JSONHelper.str(data["tool_name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let summaryStr = JSONHelper.str(data["summary"] ?? data["result"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return .subagentUpdate(SubagentView(
+                id: subagentId,
+                subagentId: subagentId,
+                delegationId: delegationId.isEmpty ? nil : delegationId,
+                goal: goalStr.isEmpty ? "子代理任务" : goalStr,
+                status: statusStr.isEmpty ? defaultStatus : statusStr,
+                model: modelStr.isEmpty ? nil : modelStr,
+                toolCount: JSONHelper.int(data["tool_count"]),
+                lastTool: lastToolStr.isEmpty ? nil : lastToolStr,
+                result: summaryStr.isEmpty ? nil : String(summaryStr.prefix(8000))
+            ))
         case "status.update":
             let code = JSONHelper.str(data["status"] ?? data["code"])
             let statusText = JSONHelper.str(data["message"] ?? data["text"])
@@ -312,6 +349,7 @@ public enum SessionMessagesPageMapper {
             let id = rawId.isEmpty ? UUID().uuidString.lowercased() : rawId
             let date = JSONHelper.date(row["created_at"] ?? row["timestamp"]) ?? Date()
             let isSteer = JSONHelper.bool(row["hermes_steer"] ?? row["is_steer"]) ?? false
+            let attachments = extractAttachments(from: row)
             return ChatMessage(
                 id: id,
                 storedRowId: numericRowId,
@@ -320,6 +358,7 @@ public enum SessionMessagesPageMapper {
                 reasoning: reasoning,
                 createdAt: date,
                 delivery: .sent,
+                attachments: attachments,
                 isSteer: isSteer
             )
         }
@@ -369,6 +408,60 @@ public enum SessionMessagesPageMapper {
             }.joined(separator: "\n")
         }
         return ""
+    }
+
+    public static func extractAttachments(from row: [String: Any]) -> [AttachmentItem] {
+        var out: [AttachmentItem] = []
+        var seenPaths: Set<String> = []
+
+        func appendItem(name: String?, mime: String?, isImage: Bool, remotePath: String?, base64: String? = nil) {
+            let trimmedRemote = remotePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let rp = trimmedRemote, !rp.isEmpty {
+                guard seenPaths.insert(rp).inserted else { return }
+            }
+            let fallbackName = trimmedRemote.flatMap { URL(string: $0)?.lastPathComponent } ?? (isImage ? "image.png" : "attachment")
+            let cleanName = HermesValidation.sanitizeDownloadFilename((name?.isEmpty == false ? name : nil) ?? fallbackName)
+            out.append(AttachmentItem(
+                name: cleanName,
+                mimeType: (mime?.isEmpty == false ? mime! : (isImage ? "image/png" : "application/octet-stream")),
+                isImage: isImage,
+                remotePath: trimmedRemote,
+                base64Data: base64
+            ))
+        }
+
+        for listKey in ["media", "attachments"] {
+            for rawItem in JSONHelper.array(row[listKey]).map(JSONHelper.dict) {
+                let kind = JSONHelper.str(rawItem["kind"] ?? rawItem["type"]).lowercased()
+                let mime = JSONHelper.str(rawItem["mime_type"] ?? rawItem["mimeType"])
+                let isImage = kind == "image" || mime.lowercased().hasPrefix("image/")
+                let path = JSONHelper.str(rawItem["path"] ?? rawItem["url"] ?? rawItem["remote_path"])
+                let name = JSONHelper.str(rawItem["name"] ?? rawItem["filename"])
+                if !path.isEmpty {
+                    appendItem(name: name, mime: mime, isImage: isImage, remotePath: path)
+                }
+            }
+        }
+
+        if let parts = row["content"] as? [[String: Any]] {
+            for part in parts {
+                let type = JSONHelper.str(part["type"]).lowercased()
+                if type == "image_url" || type == "input_image" || type == "image" {
+                    let imgObj = JSONHelper.dict(part["image_url"])
+                    let urlStr = JSONHelper.str(imgObj["url"] ?? part["url"] ?? part["path"])
+                    guard !urlStr.isEmpty else { continue }
+                    if urlStr.hasPrefix("data:image/"), let commaIdx = urlStr.firstIndex(of: ",") {
+                        let header = String(urlStr[..<commaIdx])
+                        let mime = header.replacingOccurrences(of: "data:", with: "").replacingOccurrences(of: ";base64", with: "")
+                        let b64 = String(urlStr[urlStr.index(after: commaIdx)...])
+                        appendItem(name: "image.png", mime: mime, isImage: true, remotePath: nil, base64: b64)
+                    } else {
+                        appendItem(name: nil, mime: "image/png", isImage: true, remotePath: urlStr)
+                    }
+                }
+            }
+        }
+        return out
     }
 }
 
