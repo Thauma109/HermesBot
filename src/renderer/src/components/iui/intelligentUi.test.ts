@@ -1,6 +1,6 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   extractIntelligentUiSkillVersion,
   INTELLIGENT_UI_SKILL_CONTENT,
@@ -16,7 +16,11 @@ import { usePrefsStore } from '@/store/prefsStore'
 import { evalIuiExpression, parseIuiExpression } from './iuiEval'
 import { parseIuiDocument } from './iuiParser'
 import { IntelligentUiBlock } from './IntelligentUiBlock'
-import { buildIntelligentUiHtmlSrcDoc, IntelligentUiHtmlFrame } from './IntelligentUiHtmlFrame'
+import {
+  buildIntelligentUiHtmlSrcDoc,
+  createIuiProtocolHandshake,
+  IntelligentUiHtmlFrame
+} from './IntelligentUiHtmlFrame'
 
 describe('Intelligent UI safe expression evaluator', () => {
   it('evaluates arithmetic, templates, Math helpers, and non-mutating array transforms', () => {
@@ -291,6 +295,48 @@ describe('Intelligent UI HTML sandbox escape hatch', () => {
     expect(closedHtml).toContain('sandbox="allow-scripts"')
     expect(closedHtml).not.toContain('allow-same-origin')
     expect(closedHtml).toContain('data-file-drop-preview-iframe=""')
+  })
+
+  it('prevents blank-iframe reload race by gating protocol render on exact ready contentWindow identity', () => {
+    const handshake = createIuiProtocolHandshake()
+    const win1 = { postMessage: vi.fn() }
+    const win2 = { postMessage: vi.fn() }
+    const payload = { type: 'hermes-iui:render', id: 'iui-1', bodyHtml: '<p>ok</p>' }
+
+    // Initial mount before ready: must not post to an unready about:blank window.
+    expect(handshake.postRenderIfReady(win1, '0\0<p>ok</p>', payload)).toBe(false)
+    expect(win1.postMessage).not.toHaveBeenCalled()
+
+    // Ready arrives -> posts exactly once; subsequent onLoad duplicate for same window+key is ignored.
+    handshake.markReady(win1)
+    expect(handshake.postRenderIfReady(win1, '0\0<p>ok</p>', payload)).toBe(true)
+    expect(handshake.postRenderIfReady(win1, '0\0<p>ok</p>', payload)).toBe(false)
+    expect(win1.postMessage).toHaveBeenCalledTimes(1)
+
+    // Remount (e.g. clicking "Reset Sandbox"): even if effect fires before reset/ready with new window,
+    // it must never post to unready win2 or poison the new renderKey.
+    expect(handshake.isReadyFor(win2)).toBe(false)
+    expect(handshake.postRenderIfReady(win2, '1\0<p>ok</p>', payload)).toBe(false)
+    expect(win2.postMessage).not.toHaveBeenCalled()
+
+    // Explicit reset + win2 sends hermes-iui:ready -> renders cleanly once on win2.
+    handshake.reset()
+    handshake.markReady(win2)
+    expect(handshake.postRenderIfReady(win2, '1\0<p>ok</p>', payload)).toBe(true)
+    expect(handshake.postRenderIfReady(win2, '1\0<p>ok</p>', payload)).toBe(false)
+    expect(win2.postMessage).toHaveBeenCalledTimes(1)
+
+    // If postMessage throws transiently, dedup key rolls back so the next attempt can succeed.
+    const flakyWin = {
+      postMessage: vi.fn()
+        .mockImplementationOnce(() => { throw new Error('not attached yet') })
+        .mockImplementationOnce(() => undefined)
+    }
+    handshake.reset()
+    handshake.markReady(flakyWin)
+    expect(handshake.postRenderIfReady(flakyWin, '2\0<p>ok</p>', payload)).toBe(false)
+    expect(handshake.postRenderIfReady(flakyWin, '2\0<p>ok</p>', payload)).toBe(true)
+    expect(flakyWin.postMessage).toHaveBeenCalledTimes(2)
   })
 })
 

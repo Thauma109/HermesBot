@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Check, Code2, Copy, Maximize2, Minimize2, RotateCw } from 'lucide-react'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
@@ -15,14 +15,101 @@ const HERMES_IUI_SANDBOX_URL = 'hermes-iui://sandbox/frame'
 const SANDBOX_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
 
-function resolveDarkMode(themePref: 'system' | 'light' | 'dark'): boolean {
-  if (themePref === 'dark') return true
-  if (themePref === 'light') return false
-  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') return true
+const DARK_SCHEME_QUERY = '(prefers-color-scheme: dark)'
+
+function readSystemDarkMode(): boolean {
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches
+    return window.matchMedia(DARK_SCHEME_QUERY).matches
+  }
+  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') {
+    return true
   }
   return false
+}
+
+function subscribeSystemDarkMode(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {}
+  const media = window.matchMedia(DARK_SCHEME_QUERY)
+  if (typeof media.addEventListener === 'function') {
+    media.addEventListener('change', listener)
+    return () => media.removeEventListener('change', listener)
+  }
+  return () => {}
+}
+
+function useSystemDarkMode(): boolean {
+  return useSyncExternalStore(subscribeSystemDarkMode, readSystemDarkMode, () => false)
+}
+
+function resolveDarkMode(themePref: 'system' | 'light' | 'dark', systemDark: boolean): boolean {
+  if (themePref === 'dark') return true
+  if (themePref === 'light') return false
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return systemDark
+  }
+  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') return true
+  return systemDark
+}
+
+export interface IuiProtocolFrameWindow {
+  postMessage: (message: unknown, targetOrigin: string) => void
+}
+
+export interface IuiProtocolHandshake {
+  reset: () => void
+  markReady: (frameWindow: IuiProtocolFrameWindow | null | undefined) => void
+  postRenderIfReady: (
+    currentWindow: IuiProtocolFrameWindow | null | undefined,
+    renderKey: string,
+    payload: unknown
+  ) => boolean
+  isReadyFor: (currentWindow: IuiProtocolFrameWindow | null | undefined) => boolean
+}
+
+/**
+ * Tracks protocol-sandbox iframe readiness by exact contentWindow identity so remounting
+ * an iframe (e.g. clicking "Reset Sandbox" or updating streamed code) never posts a render
+ * payload into an unready about:blank window and never poisons the deduplication key.
+ */
+export function createIuiProtocolHandshake(): IuiProtocolHandshake {
+  let readyWindow: IuiProtocolFrameWindow | null = null
+  let renderedWindow: IuiProtocolFrameWindow | null = null
+  let lastRenderedKey = ''
+
+  return {
+    reset() {
+      readyWindow = null
+      renderedWindow = null
+      lastRenderedKey = ''
+    },
+    markReady(frameWindow) {
+      if (!frameWindow) return
+      if (readyWindow !== frameWindow) {
+        readyWindow = frameWindow
+        if (renderedWindow !== frameWindow) {
+          renderedWindow = null
+          lastRenderedKey = ''
+        }
+      }
+    },
+    postRenderIfReady(currentWindow, renderKey, payload) {
+      if (!currentWindow || currentWindow !== readyWindow) return false
+      if (renderedWindow === currentWindow && lastRenderedKey === renderKey) return false
+      try {
+        renderedWindow = currentWindow
+        lastRenderedKey = renderKey
+        currentWindow.postMessage(payload, '*')
+        return true
+      } catch {
+        renderedWindow = null
+        lastRenderedKey = ''
+        return false
+      }
+    },
+    isReadyFor(currentWindow) {
+      return Boolean(currentWindow && currentWindow === readyWindow)
+    }
+  }
 }
 
 function themeCssVars(dark: boolean): Record<string, string> {
@@ -196,7 +283,8 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
   const rawId = useId()
   const frameId = useMemo(() => `iui-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId])
   const themePref = usePrefsStore((s) => s.theme)
-  const dark = resolveDarkMode(themePref)
+  const systemDark = useSystemDarkMode()
+  const dark = resolveDarkMode(themePref, systemDark)
   const initialDarkRef = useRef(dark)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -217,55 +305,63 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
     [useProtocolSandbox, shouldMountFrame, code, frameId]
   )
   const frameSrc = useProtocolSandbox && shouldMountFrame ? `${HERMES_IUI_SANDBOX_URL}#${frameId}` : undefined
-  const frameReadyRef = useRef(false)
-  const lastRenderedKeyRef = useRef('')
+  const handshakeRef = useRef<IuiProtocolHandshake | null>(null)
+  if (!handshakeRef.current) {
+    handshakeRef.current = createIuiProtocolHandshake()
+  }
+  const hasRenderedOnceRef = useRef(false)
   const prevCodeRef = useRef(code)
+
+  const triggerReload = useCallback(() => {
+    handshakeRef.current?.reset()
+    setReloadNonce((n) => n + 1)
+  }, [])
 
   // When code changes while a protocol frame is already mounted (e.g. preview-while-streaming -> final),
   // remount the iframe for a clean global JS scope so top-level const/let declarations never collide.
   useEffect(() => {
     if (prevCodeRef.current !== code) {
       prevCodeRef.current = code
-      if (useProtocolSandbox && shouldMountFrame && lastRenderedKeyRef.current) {
-        lastRenderedKeyRef.current = ''
-        frameReadyRef.current = false
-        setReloadNonce((n) => n + 1)
+      if (useProtocolSandbox && shouldMountFrame && hasRenderedOnceRef.current) {
+        triggerReload()
       }
     }
-  }, [code, useProtocolSandbox, shouldMountFrame])
+  }, [code, useProtocolSandbox, shouldMountFrame, triggerReload])
 
   const renderKey = `${reloadNonce}\0${code}`
 
   const postRenderToFrame = useCallback(() => {
     if (!useProtocolSandbox) return
-    if (lastRenderedKeyRef.current === renderKey) return
     const win = iframeRef.current?.contentWindow
     if (!win) return
-    try {
-      lastRenderedKeyRef.current = renderKey
-      win.postMessage(
-        {
-          type: 'hermes-iui:render',
-          id: frameId,
-          headStyles: fragment.headStyles,
-          bodyHtml: fragment.bodyHtml,
-          dark: initialDarkRef.current,
-          tokens: themeCssVars(initialDarkRef.current)
-        },
-        '*'
-      )
-    } catch {
-      lastRenderedKeyRef.current = ''
+    const posted = handshakeRef.current?.postRenderIfReady(win, renderKey, {
+      type: 'hermes-iui:render',
+      id: frameId,
+      headStyles: fragment.headStyles,
+      bodyHtml: fragment.bodyHtml,
+      dark: initialDarkRef.current,
+      tokens: themeCssVars(initialDarkRef.current)
+    })
+    if (posted) {
+      hasRenderedOnceRef.current = true
     }
   }, [useProtocolSandbox, renderKey, frameId, fragment.headStyles, fragment.bodyHtml])
 
+  const handleProtocolFrameLoad = useCallback(() => {
+    if (!useProtocolSandbox) return
+    const win = iframeRef.current?.contentWindow
+    if (!win) return
+    handshakeRef.current?.markReady(win)
+    postRenderToFrame()
+  }, [useProtocolSandbox, postRenderToFrame])
+
   useEffect(() => {
     if (!shouldMountFrame) {
-      frameReadyRef.current = false
-      lastRenderedKeyRef.current = ''
+      handshakeRef.current?.reset()
+      hasRenderedOnceRef.current = false
       return
     }
-    if (useProtocolSandbox && frameReadyRef.current) {
+    if (useProtocolSandbox && handshakeRef.current?.isReadyFor(iframeRef.current?.contentWindow)) {
       postRenderToFrame()
     }
   }, [shouldMountFrame, useProtocolSandbox, postRenderToFrame])
@@ -290,7 +386,7 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
       const data = event.data as { type?: unknown; id?: unknown; height?: unknown; text?: unknown } | null
       if (!data || data.id !== frameId) return
       if (data.type === 'hermes-iui:ready') {
-        frameReadyRef.current = true
+        handshakeRef.current?.markReady(frameWindow)
         postRenderToFrame()
       } else if (data.type === 'hermes-iui:resize' && typeof data.height === 'number' && Number.isFinite(data.height)) {
         const raw = Math.ceil(data.height) + 4
@@ -348,7 +444,7 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
           <>
             <button
               type="button"
-              onClick={() => setReloadNonce((n) => n + 1)}
+              onClick={triggerReload}
               className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
               title={t('重置沙箱')}
               aria-label={t('重置沙箱')}
@@ -417,7 +513,7 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
           data-file-drop-preview-iframe=""
           title={t('Intelligent UI 交互沙箱')}
           sandbox="allow-scripts"
-          {...(frameSrc ? { src: frameSrc, onLoad: postRenderToFrame } : { srcDoc })}
+          {...(frameSrc ? { src: frameSrc, onLoad: handleProtocolFrameLoad } : { srcDoc })}
           style={{ height }}
           className={cn('block w-full border-0 bg-transparent transition-[height] duration-150')}
         />
