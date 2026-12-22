@@ -1970,7 +1970,7 @@ struct OperationsAndLogsPane: View {
         do {
             let dl = try await client.downloadBackup(accountId: account.id, baseURL: account.baseURL, profile: bot.profileName, archive: archive, proxy: account.proxy)
             guard store.currentLoginVersion(for: account.id) == expectedLoginVersion else {
-                throw HermesError(message: "Hermes 连接已更改，已取消保存", statusCode: 409)
+                throw HermesError(message: store.l10n.t("Hermes 连接已更改，已取消保存", "Hermes connection changed; save cancelled"), statusCode: 409)
             }
             let panel = NSSavePanel()
             panel.nameFieldStringValue = dl.filename

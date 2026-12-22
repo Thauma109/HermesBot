@@ -7,11 +7,19 @@ import WebKit
 
 public struct IUIStreamingPlaceholderView: View {
     let kind: String
+    let l10n: L10n
+
+    public init(kind: String, l10n: L10n = L10n(language: .system)) {
+        self.kind = kind
+        self.l10n = l10n
+    }
 
     public var body: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text(kind == "iui-html" ? "正在生成沙箱交互视图…" : "正在构建 Intelligent UI 组件…")
+            Text(kind == "iui-html"
+                 ? l10n.t("正在生成沙箱交互视图…", "Generating sandboxed interactive view…")
+                 : l10n.t("正在构建 Intelligent UI 组件…", "Building Intelligent UI component…"))
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
             Spacer()
@@ -226,9 +234,10 @@ public struct IUINativeBlockView: View {
 
     public var body: some View {
         let doc = document
+        let l = L10n(language: .system)
         if !doc.securityViolations.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Label("已拦截不安全的 Intelligent UI 表达式", systemImage: "shield.slash.fill")
+                Label(l.t("已拦截不安全的 Intelligent UI 表达式", "Blocked unsafe Intelligent UI expression"), systemImage: "shield.slash.fill")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.red)
                 ForEach(doc.securityViolations, id: \.self) { v in
@@ -771,7 +780,7 @@ public struct IUINativeBlockView: View {
                 if !title.isEmpty { Text(title).font(.system(size: 12.5, weight: .semibold)) }
                 Spacer()
                 if searchable {
-                    TextField("筛选…", text: Binding(
+                    TextField(L10n(language: .system).t("筛选…", "Filter…"), text: Binding(
                         get: { tableSearch[id] ?? "" },
                         set: { tableSearch[id] = $0 }
                     ))
@@ -854,15 +863,16 @@ public struct IUINativeBlockView: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+                let l = L10n(language: .system)
                 HStack {
-                    Button("上一步") {
+                    Button(l.t("上一步", "Previous")) {
                         let prev = max(0, activeIdx - 1)
                         localStepIndex[id] = prev
                         runHandler(props["onChange"], arg: .number(Double(prev)), doc: doc, scope: scope)
                     }
                     .controlSize(.small)
                     .disabled(activeIdx <= 0)
-                    Button("下一步") {
+                    Button(l.t("下一步", "Next")) {
                         let next = min(items.count - 1, activeIdx + 1)
                         localStepIndex[id] = next
                         runHandler(props["onChange"], arg: .number(Double(next)), doc: doc, scope: scope)
