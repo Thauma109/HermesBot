@@ -1,0 +1,227 @@
+import AppKit
+import HermesCore
+import SwiftUI
+
+/// Renders Hermes Markdown AST blocks natively with selectable inline prose and copyable code blocks.
+public struct HermesMarkdownView: View {
+    public let text: String
+    public let isUserBubble: Bool
+
+    public init(text: String, isUserBubble: Bool = false) {
+        self.text = text
+        self.isUserBubble = isUserBubble
+    }
+
+    public var body: some View {
+        let blocks = HermesMarkdownParser.parse(text)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocks) { block in
+                switch block {
+                case .heading(_, let level, let content):
+                    inlineMarkdown(content)
+                        .font(headingFont(level))
+                        .fontWeight(.semibold)
+                        .padding(.top, level <= 2 ? 4 : 2)
+                        .textSelection(.enabled)
+
+                case .paragraph(_, let content):
+                    inlineMarkdown(content)
+                        .font(.system(size: 13.5))
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+
+                case .codeBlock(_, let language, let code):
+                    CodeBlockCard(language: language, code: code, isUserBubble: isUserBubble)
+
+                case .quote(_, let content):
+                    HStack(alignment: .top, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(isUserBubble ? Color.white.opacity(0.45) : Color.accentColor.opacity(0.6))
+                            .frame(width: 3)
+                        inlineMarkdown(content)
+                            .font(.system(size: 13))
+                            .foregroundStyle(isUserBubble ? Color.white.opacity(0.9) : Color.secondary)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.vertical, 2)
+
+                case .list(_, let ordered, let items):
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(ordered ? "\(idx + 1)." : "•")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(isUserBubble ? Color.white.opacity(0.85) : Color.secondary)
+                                    .frame(minWidth: ordered ? 18 : 10, alignment: .trailing)
+                                inlineMarkdown(item)
+                                    .font(.system(size: 13.5))
+                                    .lineSpacing(2)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+
+                case .divider:
+                    Divider()
+                        .opacity(isUserBubble ? 0.35 : 0.7)
+                        .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    private func headingFont(_ level: Int) -> Font {
+        switch level {
+        case 1: return .system(size: 18)
+        case 2: return .system(size: 16)
+        case 3: return .system(size: 14.5)
+        default: return .system(size: 13.5)
+        }
+    }
+
+    private func inlineMarkdown(_ raw: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return Text(attributed)
+        }
+        return Text(raw)
+    }
+}
+
+private struct CodeBlockCard: View {
+    let language: String
+    let code: String
+    let isUserBubble: Bool
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(language.isEmpty ? "code" : language)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(code, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        copied = false
+                    }
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.05))
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(code)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(isUserBubble ? Color.white : Color.primary)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .background(isUserBubble ? Color.black.opacity(0.22) : Color(nsColor: .textBackgroundColor).opacity(0.8))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+        )
+    }
+}
+
+/// Smooth downward-feather streaming text reveal (ported from PR #7 `StreamingTextReveal.tsx`).
+/// Historical messages (`streaming == false`) and reduced-motion users render instantaneously with zero timer overhead.
+public struct StreamingRevealMarkdownView: View {
+    public let fullText: String
+    public let streaming: Bool
+    public let smoothEnabled: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayedLength: Int = 0
+    @State private var lastTick: Date = Date()
+
+    public init(fullText: String, streaming: Bool, smoothEnabled: Bool) {
+        self.fullText = fullText
+        self.streaming = streaming
+        self.smoothEnabled = smoothEnabled
+    }
+
+    private var shouldPace: Bool {
+        smoothEnabled && !reduceMotion && (streaming || displayedLength < fullText.count)
+    }
+
+    private var visibleText: String {
+        if !shouldPace || displayedLength >= fullText.count {
+            return fullText
+        }
+        return String(fullText.prefix(displayedLength))
+    }
+
+    public var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shouldPace)) { timeline in
+            HermesMarkdownView(text: visibleText, isUserBubble: false)
+                .mask(alignment: .top) {
+                    if shouldPace && streaming && visibleText.count > 12 {
+                        VStack(spacing: 0) {
+                            Color.black
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0.0),
+                                    .init(color: .black.opacity(0.25), location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 22)
+                        }
+                    } else {
+                        Color.black
+                    }
+                }
+                .onChange(of: timeline.date) { _, now in
+                    let dtMs = now.timeIntervalSince(lastTick) * 1000.0
+                    lastTick = now
+                    stepReveal(dtMs: dtMs)
+                }
+        }
+        .onAppear {
+            if !streaming || !smoothEnabled || reduceMotion || fullText.count > StreamingRevealEngine.mountInstantThreshold {
+                displayedLength = fullText.count
+            } else {
+                displayedLength = min(fullText.count, 2)
+            }
+            lastTick = Date()
+        }
+        .onChange(of: fullText.count) { _, newCount in
+            if newCount < displayedLength || !smoothEnabled || reduceMotion {
+                displayedLength = newCount
+            }
+        }
+    }
+
+    private func stepReveal(dtMs: Double) {
+        let target = fullText.count
+        guard displayedLength < target else { return }
+        let candidate = StreamingRevealEngine.stepSmoothStreamLength(
+            displayed: displayedLength,
+            target: target,
+            dtMs: dtMs,
+            finalizing: !streaming
+        )
+        displayedLength = StreamingRevealEngine.alignStreamBoundary(
+            text: fullText,
+            current: displayedLength,
+            candidate: candidate
+        )
+    }
+}
