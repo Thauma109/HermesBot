@@ -103,6 +103,30 @@ public protocol DashboardGatewayProtocol: Sendable {
         profile: String,
         proxy: ProxyConfig
     ) async throws -> Bool
+
+    func speakText(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        text: String,
+        proxy: ProxyConfig
+    ) async throws -> (data: Data, mimeType: String)
+
+    func transcribeAudio(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        wavData: Data,
+        mimeType: String,
+        proxy: ProxyConfig
+    ) async throws -> String
+
+    func openVoiceTranscribeSocket(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        proxy: ProxyConfig
+    ) async throws -> (session: URLSession, wsTask: URLSessionWebSocketTask)
 }
 
 public extension DashboardGatewayProtocol {
@@ -147,6 +171,36 @@ public extension DashboardGatewayProtocol {
         profile: String,
         proxy: ProxyConfig
     ) async throws -> Bool { false }
+
+    func speakText(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        text: String,
+        proxy: ProxyConfig
+    ) async throws -> (data: Data, mimeType: String) {
+        throw HermesError(message: "当前网关不支持语音合成", statusCode: 501)
+    }
+
+    func transcribeAudio(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        wavData: Data,
+        mimeType: String,
+        proxy: ProxyConfig
+    ) async throws -> String {
+        throw HermesError(message: "当前网关不支持语音转写", statusCode: 501)
+    }
+
+    func openVoiceTranscribeSocket(
+        accountId: String,
+        baseURL: String,
+        profile: String,
+        proxy: ProxyConfig
+    ) async throws -> (session: URLSession, wsTask: URLSessionWebSocketTask) {
+        throw HermesError(message: "当前网关不支持实时流式语音转写", statusCode: 501)
+    }
 }
 
 public protocol APIGatewayProtocol: Sendable {
