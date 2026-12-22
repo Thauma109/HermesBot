@@ -550,3 +550,44 @@
   width: 100%;
   max-height: none;
 }
+
+/* Streaming message downward soft-feather reveal ("往下放淡"). */
+.stream-reveal-viewport {
+  overflow: hidden;
+  will-change: height;
+}
+
+.stream-reveal-enter {
+  animation: stream-bubble-in 240ms var(--ease-spring-glide) both;
+}
+
+@keyframes stream-bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+.stream-reveal-feather {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - var(--stream-feather, 0px)),
+    rgb(0 0 0 / 0.34) calc(100% - calc(var(--stream-feather, 0px) * 0.38)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - var(--stream-feather, 0px)),
+    rgb(0 0 0 / 0.34) calc(100% - calc(var(--stream-feather, 0px) * 0.38)),
+    transparent 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream-reveal-feather {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}

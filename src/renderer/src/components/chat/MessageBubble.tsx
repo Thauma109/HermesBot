@@ -21,6 +21,8 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/Menu'
 import { chatSearchOffsets } from './hermesChatPresentation'
 import { longMessagePreview } from './longMessagePreview'
 import { MarkdownText } from './MarkdownText'
+import { StreamingRevealViewport, useSmoothStreamText } from './StreamingTextReveal'
+import { stabilizeStreamingMarkdown } from './streamingReveal'
 import { MediaPreview, UserAttachmentItem } from './MediaPreview'
 import type { NativeDocumentTarget } from './NativeDocumentDialog'
 import type { OpenShareEventDetail } from './ShareConversationDialog'
@@ -52,6 +54,8 @@ interface MessageBubbleProps {
   onEditQueued?: (messageId: string, newText: string) => Promise<boolean> | boolean
   canRegenerate?: boolean
   typing?: boolean
+  /** True while this specific assistant message is actively receiving streamed chunks. */
+  streaming?: boolean
   onHide?: (messageId: string) => void
   searchMatch?: string
   onToggleText?: () => void
@@ -181,6 +185,7 @@ export const MessageBubble = memo(function MessageBubble({
   onEditQueued,
   canRegenerate = false,
   typing = false,
+  streaming = false,
   onHide,
   searchMatch,
   onToggleText
@@ -547,15 +552,20 @@ export const MessageBubble = memo(function MessageBubble({
     !(allImagesRestored && file.mimeType.startsWith('image/')) && !media.some(part => part.name === file.name)) : message.attachments
   const mediaPreview = media.length > 0 && <MediaPreview parts={media} accountId={message.accountId} onOpenDoc={openDocument}
     resizable={hermes} sessionId={hermes ? botActiveSessionId : undefined} messageId={message.id} alignEnd={mine} />
+  const isLiveStreaming = Boolean(streaming && !mine && !isBotRelay && textPreview === undefined && !searchMatch)
+  const { displayedText, isRevealing } = useSmoothStreamText(message.text, isLiveStreaming)
+  const renderedMarkdownText = isRevealing ? stabilizeStreamingMarkdown(displayedText) : message.text
   const fullText = (
-    <MarkdownText
-      text={message.text}
-      hermesImages={hermesImages}
-      assistantMessageId={canAuthorizeReplyFiles ? message.id : undefined}
-      contrastBubble={Boolean(mine && message.delivery !== 'failed' && (!userStyle || Boolean(userStyle.color)))}
-      suppressWorkspaceImages={media.length > 0}
-      onFileLinkClick={onFileLinkClick}
-    />
+    <StreamingRevealViewport active={isRevealing}>
+      <MarkdownText
+        text={renderedMarkdownText}
+        hermesImages={hermesImages}
+        assistantMessageId={canAuthorizeReplyFiles ? message.id : undefined}
+        contrastBubble={Boolean(mine && message.delivery !== 'failed' && (!userStyle || Boolean(userStyle.color)))}
+        suppressWorkspaceImages={media.length > 0}
+        onFileLinkClick={onFileLinkClick}
+      />
+    </StreamingRevealViewport>
   )
   const canSpeak = Boolean(onToggleSpeech && message.role === 'bot' && !isBotRelay && message.text.trim())
   const hasAttachments = Boolean(attachments?.length)

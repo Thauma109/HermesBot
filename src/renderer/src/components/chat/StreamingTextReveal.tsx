@@ -1,0 +1,284 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { cn } from '@/lib/cn'
+import {
+  alignStreamBoundary,
+  stepRevealViewport,
+  stepSmoothStreamLength,
+  STREAM_GROWTH_HOLD_MS,
+  STREAM_MOUNT_INSTANT_THRESHOLD
+} from './streamingReveal'
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+export interface SmoothStreamState {
+  displayedText: string
+  /** True while actively streaming or gliding to finish the last buffered tail. */
+  isRevealing: boolean
+}
+
+/**
+ * Smoothly paces streaming text arrival on the rendering layer without touching store state.
+ * Historical messages (streaming=false) and reduced-motion users bypass all timers with zero overhead.
+ */
+export function useSmoothStreamText(text: string, streaming: boolean): SmoothStreamState {
+  const reduced = prefersReducedMotion()
+  const initialLength = () => {
+    if (!streaming || reduced) return text.length
+    // Switching back to an already half-streamed session should not replay history from char 0.
+    if (text.length > STREAM_MOUNT_INSTANT_THRESHOLD) return text.length
+    return text.length > 0 ? alignStreamBoundary(text, 0, Math.min(text.length, 2)) : 0
+  }
+
+  const [displayedLength, setDisplayedLength] = useState<number>(initialLength)
+  const displayedRef = useRef(displayedLength)
+  displayedRef.current = displayedLength
+  const targetTextRef = useRef(text)
+  const prevTextRef = useRef(text)
+  const streamingRef = useRef(streaming)
+  streamingRef.current = streaming
+
+  // Detect non-append mutations (reset, rewind, edit, or reduced-motion toggle) synchronously.
+  const textReset =
+    reduced ||
+    text.length < displayedRef.current ||
+    !text.startsWith(prevTextRef.current.slice(0, displayedRef.current))
+
+  if (textReset && displayedRef.current !== text.length) {
+    displayedRef.current = text.length
+  }
+  targetTextRef.current = text
+  prevTextRef.current = text
+
+  useEffect(() => {
+    if (reduced) {
+      if (displayedRef.current !== text.length) {
+        displayedRef.current = text.length
+        setDisplayedLength(text.length)
+      }
+      return
+    }
+
+    if (textReset) {
+      setDisplayedLength(text.length)
+      return
+    }
+
+    if (!streaming && displayedRef.current >= text.length) {
+      return
+    }
+
+    if (typeof requestAnimationFrame !== 'function') {
+      displayedRef.current = text.length
+      setDisplayedLength(text.length)
+      return
+    }
+
+    let rafId: number | null = null
+    let lastTs = 0
+
+    const tick = (ts: number) => {
+      rafId = null
+      const currentTarget = targetTextRef.current
+      const currentDisplayed = displayedRef.current
+      if (currentDisplayed >= currentTarget.length) {
+        return
+      }
+
+      const dt = lastTs ? ts - lastTs : 16.7
+      lastTs = ts
+      const finalizing = !streamingRef.current
+      const candidate = stepSmoothStreamLength(currentDisplayed, currentTarget.length, dt, finalizing)
+      const next = alignStreamBoundary(currentTarget, currentDisplayed, candidate)
+
+      if (next !== currentDisplayed) {
+        displayedRef.current = next
+        setDisplayedLength(next)
+      }
+
+      if (next < currentTarget.length) {
+        rafId = requestAnimationFrame(tick)
+      }
+    }
+
+    if (displayedRef.current < text.length) {
+      rafId = requestAnimationFrame(tick)
+    }
+
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId)
+      }
+    }
+  }, [text, streaming, reduced, textReset])
+
+  const clampedLength = reduced || textReset ? text.length : Math.min(displayedLength, text.length)
+  const hasBacklog = !reduced && clampedLength < text.length
+  const isRevealing = !reduced && (streaming || hasBacklog)
+
+  return {
+    displayedText: clampedLength === text.length ? text : text.slice(0, clampedLength),
+    isRevealing
+  }
+}
+
+/**
+ * Downward soft-feather reveal viewport ("往下放淡").
+ * Smoothly expands container height pixel-by-pixel with a bottom vertical feather mask while
+ * streaming, then dissolves the mask and unmounts the wrapper cleanly when settled.
+ */
+export function StreamingRevealViewport({
+  active,
+  children
+}: {
+  active: boolean
+  children: ReactNode
+}) {
+  const reduced = prefersReducedMotion()
+  const [engaged, setEngaged] = useState(() => active && !reduced)
+  const [enteredOnce] = useState(() => active && !reduced)
+
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const activeRef = useRef(active && !reduced)
+  activeRef.current = active && !reduced
+
+  const motionRef = useRef({
+    height: 0,
+    featherPx: 0,
+    lastTargetHeight: 0,
+    lastGrowthTs: 0,
+    initialized: false,
+    rafId: null as number | null,
+    lastTs: 0
+  })
+
+  // Engage immediately when streaming activates; disengagement waits until height & feather settle.
+  useLayoutEffect(() => {
+    if (active && !reduced) {
+      setEngaged(true)
+    } else if (reduced) {
+      setEngaged(false)
+    }
+  }, [active, reduced])
+
+  useLayoutEffect(() => {
+    if (!engaged) return
+    const viewport = viewportRef.current
+    const content = contentRef.current
+    if (!viewport || !content || typeof requestAnimationFrame !== 'function') {
+      setEngaged(false)
+      return
+    }
+
+    const motion = motionRef.current
+    if (!motion.initialized) {
+      // Seed height smoothly from current height (or 0 for brand-new bubbles).
+      const initialHeight = content.scrollHeight
+      motion.height = initialHeight > 80 ? initialHeight : 0
+      motion.lastTargetHeight = initialHeight
+      motion.lastGrowthTs = typeof performance !== 'undefined' ? performance.now() : 0
+      motion.featherPx = 0
+      motion.initialized = true
+      viewport.style.height = `${motion.height.toFixed(1)}px`
+      viewport.style.setProperty('--stream-feather', '0px')
+    }
+
+    const stopLoop = () => {
+      if (motion.rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(motion.rafId)
+        motion.rafId = null
+      }
+    }
+
+    const step = (ts: number) => {
+      motion.rafId = null
+      const vp = viewportRef.current
+      const inner = contentRef.current
+      if (!vp || !inner) return
+
+      const dt = motion.lastTs ? ts - motion.lastTs : 16.7
+      motion.lastTs = ts
+
+      const targetHeight = inner.scrollHeight
+      if (targetHeight > motion.lastTargetHeight + 0.5) {
+        motion.lastTargetHeight = targetHeight
+        motion.lastGrowthTs = ts
+      } else if (targetHeight < motion.lastTargetHeight - 0.5) {
+        motion.lastTargetHeight = targetHeight
+      }
+
+      const growing = activeRef.current && (
+        targetHeight > motion.height + 0.5 ||
+        ts - motion.lastGrowthTs < STREAM_GROWTH_HOLD_MS
+      )
+
+      const next = stepRevealViewport(
+        motion.height,
+        motion.featherPx,
+        targetHeight,
+        dt,
+        activeRef.current,
+        growing
+      )
+      motion.height = next.height
+      motion.featherPx = next.featherPx
+
+      if (next.settled) {
+        vp.style.height = ''
+        vp.style.removeProperty('--stream-feather')
+        motion.initialized = false
+        setEngaged(false)
+        return
+      }
+
+      vp.style.height = `${next.height.toFixed(1)}px`
+      vp.style.setProperty('--stream-feather', `${next.featherPx.toFixed(1)}px`)
+
+      const needsMoreFrames =
+        growing ||
+        Math.abs(targetHeight - next.height) >= 0.5 ||
+        next.featherPx >= 0.5 ||
+        !activeRef.current
+
+      if (needsMoreFrames) {
+        motion.rafId = requestAnimationFrame(step)
+      }
+    }
+
+    const kick = () => {
+      if (motion.rafId === null) {
+        motion.lastTs = 0
+        motion.rafId = requestAnimationFrame(step)
+      }
+    }
+
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(kick) : null
+    observer?.observe(content)
+    kick()
+
+    return () => {
+      observer?.disconnect()
+      stopLoop()
+    }
+  }, [engaged, active])
+
+  if (!engaged || reduced) {
+    return <>{children}</>
+  }
+
+  return (
+    <div
+      ref={viewportRef}
+      data-streaming-reveal=""
+      className={cn(
+        'stream-reveal-viewport stream-reveal-feather',
+        enteredOnce && 'stream-reveal-enter'
+      )}
+    >
+      <div ref={contentRef}>{children}</div>
+    </div>
+  )
+}

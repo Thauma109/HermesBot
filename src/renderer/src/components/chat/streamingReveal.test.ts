@@ -1,0 +1,172 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
+import type { ChatMessage } from '@/types'
+import { MessageBubble } from './MessageBubble'
+import {
+  alignStreamBoundary,
+  stabilizeStreamingMarkdown,
+  stepRevealViewport,
+  stepSmoothStreamLength,
+  STREAM_FEATHER_MAX_PX
+} from './streamingReveal'
+
+describe('streamingReveal pacing and boundary helpers', () => {
+  it('smoothly paces small bursts and accelerates on large backlogs without overshooting', () => {
+    const smallStep = stepSmoothStreamLength(10, 18, 16.67, false)
+    expect(smallStep).toBeGreaterThan(10)
+    expect(smallStep).toBeLessThan(18)
+
+    const largeStep = stepSmoothStreamLength(10, 210, 16.67, false)
+    expect(largeStep - 10).toBeGreaterThan(smallStep - 10)
+    expect(largeStep).toBeLessThanOrEqual(210)
+
+    // Finalizing closes short remaining tails cleanly and finishes larger tails within ~240ms.
+    expect(stepSmoothStreamLength(95, 100, 16.67, true)).toBe(100)
+    let len = 0
+    for (let frame = 0; frame < 18; frame += 1) {
+      len = stepSmoothStreamLength(len, 180, 16.67, true)
+    }
+    expect(len).toBe(180)
+  })
+
+  it('produces consistent progress across 60Hz and 120Hz frame intervals', () => {
+    let at60 = 0
+    for (let i = 0; i < 6; i += 1) {
+      at60 = stepSmoothStreamLength(at60, 120, 16.67, false)
+    }
+    let at120 = 0
+    for (let i = 0; i < 12; i += 1) {
+      at120 = stepSmoothStreamLength(at120, 120, 8.33, false)
+    }
+    expect(Math.abs(at60 - at120)).toBeLessThanOrEqual(4)
+  })
+
+  it('never splits UTF-16 surrogate pairs and snaps short ASCII words to word endings', () => {
+    const emojiText = '你好🚀世界'
+    // Index 3 lands between the high and low surrogate of 🚀.
+    expect(alignStreamBoundary(emojiText, 2, 3)).toBe(4)
+
+    const english = 'hello world test'
+    // Index 3 is inside "hello" with 2 chars remaining -> snaps to end of "hello" (5).
+    expect(alignStreamBoundary(english, 0, 3)).toBe(5)
+
+    // Very long uninterrupted token does not jump far ahead.
+    const longToken = 'a'.repeat(40)
+    expect(alignStreamBoundary(longToken, 0, 5)).toBe(5)
+  })
+})
+
+describe('stepRevealViewport downward feather animation', () => {
+  it('smoothly expands height and maintains a bounded bottom feather while growing', () => {
+    let height = 0
+    let feather = 0
+    for (let i = 0; i < 12; i += 1) {
+      const next = stepRevealViewport(height, feather, 160, 16.67, true, true)
+      expect(next.height).toBeGreaterThan(height)
+      expect(next.height).toBeLessThanOrEqual(160)
+      expect(next.settled).toBe(false)
+      height = next.height
+      feather = next.featherPx
+    }
+    expect(feather).toBeGreaterThan(20)
+    expect(feather).toBeLessThanOrEqual(STREAM_FEATHER_MAX_PX)
+  })
+
+  it('dissolves the bottom feather during mid-stream pauses so text stays legible, then settles on finish', () => {
+    let height = 120
+    let feather = STREAM_FEATHER_MAX_PX
+    // Pause mid-stream (active=true, growing=false, height already matches target).
+    for (let i = 0; i < 24; i += 1) {
+      const next = stepRevealViewport(height, feather, 120, 16.67, true, false)
+      height = next.height
+      feather = next.featherPx
+      expect(next.settled).toBe(false)
+    }
+    expect(feather).toBeLessThan(2)
+
+    // Finish stream -> quickly settles to 0 feather and marks settled=true.
+    let settled = false
+    for (let i = 0; i < 20; i += 1) {
+      const next = stepRevealViewport(height, feather, 120, 16.67, false, false)
+      height = next.height
+      feather = next.featherPx
+      if (next.settled) {
+        settled = true
+        break
+      }
+    }
+    expect(settled).toBe(true)
+    expect(feather).toBe(0)
+  })
+
+  it('shrinks immediately without trailing overhang when layout height decreases', () => {
+    const next = stepRevealViewport(200, 30, 140, 16.67, true, false)
+    expect(next.height).toBe(140)
+  })
+})
+
+describe('stabilizeStreamingMarkdown', () => {
+  it('stabilizes unclosed bold, inline code, and partial links on the active trailing line', () => {
+    expect(stabilizeStreamingMarkdown('这是 **重点内')).toBe('这是 **重点内**')
+    expect(stabilizeStreamingMarkdown('这是 **')).toBe('这是 ')
+    expect(stabilizeStreamingMarkdown('这是 *')).toBe('这是 ')
+    expect(stabilizeStreamingMarkdown('运行 `npm run')).toBe('运行 `npm run`')
+    expect(stabilizeStreamingMarkdown('运行 `')).toBe('运行 ')
+    expect(stabilizeStreamingMarkdown('请查看 [设计文档](https://example.com/lo')).toBe('请查看 设计文档')
+  })
+
+  it('does not alter code fences, display math, image syntax, MEDIA directives, or completed syntax', () => {
+    const code = '说明\n```ts\nconst x = `unclosed **bold'
+    expect(stabilizeStreamingMarkdown(code)).toBe(code)
+
+    const math = '公式\n$$\na * b + **c'
+    expect(stabilizeStreamingMarkdown(math)).toBe(math)
+
+    const media = 'MEDIA: /workspace/chart_1.png'
+    expect(stabilizeStreamingMarkdown(media)).toBe(media)
+
+    const img = '看图 ![预览](https://example.com/a'
+    expect(stabilizeStreamingMarkdown(img)).toBe(img)
+
+    const done = '价格 $5，乘法 2 * 3，以及 **已完成** 和 `done`'
+    expect(stabilizeStreamingMarkdown(done)).toBe(done)
+  })
+})
+
+describe('MessageBubble & CSS integration', () => {
+  const botMsg: ChatMessage = {
+    id: 'hermes_stream_1',
+    botId: 'b1',
+    accountId: 'acc1',
+    role: 'bot',
+    text: '第一段\n\n第二段 **重点**',
+    createdAt: 1_700_000_000_000
+  }
+
+  it('omits streaming reveal wrapper for settled historical messages', () => {
+    const html = renderToStaticMarkup(createElement(MessageBubble, {
+      message: botMsg,
+      botPlatform: 'hermes',
+      hasHermesFace: true,
+      botActiveSessionId: 'sess-1',
+      botProfileMissing: false,
+      canWriteGateway: true,
+      isFirstInRun: true,
+      isLastInRun: true,
+      streaming: false
+    }))
+    expect(html).not.toContain('data-streaming-reveal')
+    expect(html).toContain('第二段')
+    expect(html).toContain('<strong')
+  })
+
+  it('defines downward feather mask CSS and respects prefers-reduced-motion', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs')
+    const css = readFileSync(new URL('../../styles/globals.css', import.meta.url), 'utf8')
+    expect(css).toContain('.stream-reveal-viewport')
+    expect(css).toContain('.stream-reveal-feather')
+    expect(css).toContain('--stream-feather')
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.stream-reveal-feather/)
+  })
+})
