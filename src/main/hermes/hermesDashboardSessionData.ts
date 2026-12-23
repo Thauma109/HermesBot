@@ -69,7 +69,7 @@ export function mapVisibleSessionRows(rows: unknown[]): HermesSessionSummary[] {
     const normalizedTitle = rootTitle === 'Bot Chat' ? 'Bot Chat' : (rawTitle || rootTitle)
     const mapped = mapSessionRow({
       ...row,
-      id: row.resolved_id || row.id,
+      id: row.resolved_id || row.id || row.stored_session_id || row.session_id,
       ...(normalizedTitle ? { title: normalizedTitle } : {})
     })
     const rootId = str(row.root_id) || str(row.id)
@@ -156,7 +156,7 @@ export async function listSessions(id: string, link: DashboardSocket, limit: num
     }
     if (titleUnsupported) {
       try {
-        const live = await link.call('session.list', { ...scopeOptions, limit, include_hidden: true, scope: 'live' })
+        const live = await link.call('session.list', { ...scopeOptions, limit: safeLimit, include_hidden: true, scope: 'live' })
         if (live && Array.isArray(live.sessions)) {
           const liveMatch = mapVisibleSessionRows(live.sessions).find(canonical)
           if (liveMatch) return [liveMatch]
@@ -167,7 +167,7 @@ export async function listSessions(id: string, link: DashboardSocket, limit: num
     }
     return []
   }
-  if (first.sessions.length < limit) return []
+  if (first.sessions.length < safeLimit) return []
   // Legacy gateways: the canonical chat can be older than the RPC window. REST pagination opens the database read-only.
   let offset = 0
   const seenPages = new Set<string>()

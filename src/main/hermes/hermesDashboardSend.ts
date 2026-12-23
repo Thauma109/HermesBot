@@ -1488,7 +1488,11 @@ export async function sendDashboardMessage(req: Send, cb: DashboardStreamCallbac
       // session.create has no idempotency key. After dispatch a lost reply cannot
       // distinguish a failed write from a successfully created conversation.
       createDispatched = !storedTarget
-      const explicitBotChatTitle = draft?.title === 'Bot Chat' ? 'Bot Chat' : undefined
+      // Only initial main-chat creation (no draft and no legacy sessionKey, after
+      // mainOnly discovery confirmed no Bot Chat exists) and explicit 'Bot Chat'
+      // drafts carry title: 'Bot Chat'. Ordinary side/new-chat drafts omit title
+      // so the gateway auto-titles them.
+      const explicitBotChatTitle = (draft ? draft.title === 'Bot Chat' : !req.sessionKey) ? 'Bot Chat' : undefined
       const mounting = storedTarget
         ? link.call('session.resume', { ...scope, session_id: storedTarget, omit_messages: true })
         : link.call('session.create', {
