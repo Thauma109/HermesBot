@@ -202,6 +202,68 @@ describe('R5 Main Process & Shared Protocol Alignment (16 items)', () => {
       })
       expect(drafts.get('acc-r5')?.has(botChatDraft.id)).toBe(false)
     })
+
+    it('passes title: Bot Chat when creating a Bot’s initial main conversation without a draft or legacy sessionKey', async () => {
+      const link = createFakeLink()
+      link.call.mockImplementation(async (method: unknown) => {
+        if (method === 'client.capabilities') return { server_requests: [] }
+        if (method === 'session.list') return { scope: 'stored', sessions: [] }
+        if (method === 'session.create') {
+          return {
+            session_id: 'sess-main-1',
+            stored_session_id: 'sess-main-1',
+            subscription_id: 'sub-main-1',
+            info: {}
+          }
+        }
+        if (method === 'prompt.submit') {
+          setTimeout(() => {
+            link.emitFrame({
+              method: 'event',
+              params: {
+                type: 'message.complete',
+                session_id: 'sess-main-1',
+                admission_id: 'adm-main-1',
+                execution_generation: 1,
+                payload: { status: 'complete', text: 'first reply' }
+              }
+            })
+          }, 0)
+          return { status: 'started', admission_id: 'adm-main-1', execution_generation: 1 }
+        }
+        return {}
+      })
+      state.fetchImpl.mockResolvedValue(Response.json({ detail: 'not found' }, { status: 404 }))
+      vi.spyOn(DashboardSocket, 'connect').mockResolvedValue(link as unknown as DashboardSocket)
+
+      const res = await sendDashboardMessage(
+        { accountId: 'acc-r5', op: 'sendMessage', text: 'hello new bot' },
+        { onDelta: () => {} }
+      )
+      expect(res.text).toBe('first reply')
+      const createCall = link.call.mock.calls.find(([m]) => m === 'session.create')
+      expect(createCall?.[1]).toEqual({
+        profile: 'math',
+        source: 'gui',
+        title: 'Bot Chat',
+        follow_profile_config: true
+      })
+
+      // Legacy sessionKey send must still omit title so it does not claim Bot Chat
+      link.isOpen = true
+      link.call.mockClear()
+      await sendDashboardMessage(
+        { accountId: 'acc-r5', op: 'sendMessage', sessionKey: 'legacy-key-1', text: 'legacy side' },
+        { onDelta: () => {} }
+      )
+      const legacyCreate = link.call.mock.calls.find(([m]) => m === 'session.create')
+      expect(legacyCreate?.[1]).toEqual({
+        profile: 'math',
+        source: 'gui',
+        follow_profile_config: true
+      })
+      expect(legacyCreate?.[1]).not.toHaveProperty('title')
+    })
   })
 
   describe('2. WS-P0-2: matchesProfileId handles filesystem paths and rejects mismatched profiles', () => {

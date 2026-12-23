@@ -679,4 +679,220 @@ describe('GW-6: openMainHermesChat guards login version, account generation, sel
     expect(state().chatActionErrors[botA.id]).toBeUndefined()
     expect(hermesModelTargetKey(accA, 'main-chat')).toBeTruthy()
   })
+
+  it('returns to the remembered pre-side-chat conversation when a bot has no Bot Chat titled session', async () => {
+    let draftCount = 0
+    const rpc = vi.fn(async (req: Record<string, unknown>) => {
+      if (req.op === 'createSession') return { ok: true, data: { id: `draft_${++draftCount}` } }
+      if (req.op === 'listSessions' && req.mainOnly) return { ok: true, data: [] }
+      if (req.op === 'listSessions') {
+        return {
+          ok: true,
+          data: [
+            { id: 'cron-1', title: 'Scheduled', source: 'cron', archived: false },
+            { id: 'sess-side-2', title: 'Side question', archived: false },
+            { id: 'sess-a-old', title: 'Price Action Notes', archived: false }
+          ]
+        }
+      }
+      if (req.op === 'getSessionMessages' && req.sessionId === 'sess-a-old') {
+        return { ok: true, data: [{ id: 'hermes_20', role: 'assistant', text: 'welcome back to main', createdAt: 20 }] }
+      }
+      return { ok: true, data: [] }
+    })
+    vi.stubGlobal('window', { electron: { hermes: { rpc } } })
+
+    // Open side chat from sess-a-old, adopt a stored side session, open a second side chat, then return to main
+    expect(await state().startNewHermesSession(botA.id, '临时对话')).toBe(true)
+    expect(state().bots.find(b => b.id === botA.id)?.activeSessionId).toBe('draft_1')
+    useBotStore.setState(s => ({
+      bots: s.bots.map(b => b.id === botA.id ? { ...b, activeSessionId: 'sess-side-2' } : b)
+    }))
+    expect(await state().startNewHermesSession(botA.id, '临时对话')).toBe(true)
+    expect(state().bots.find(b => b.id === botA.id)?.activeSessionId).toBe('draft_2')
+
+    await state().openMainHermesChat(botA.id)
+
+    expect(state().bots.find(b => b.id === botA.id)?.activeSessionId).toBe('sess-a-old')
+    expect(state().messages[botA.id]?.map(m => m.text)).toEqual(['welcome back to main'])
+    expect(state().chatActionErrors[botA.id]).toBeUndefined()
+  })
+
+  it('falls back to hermesPreview or another non-archived conversation when no Bot Chat exists after restart', async () => {
+    useBotStore.setState(s => ({
+      bots: s.bots.map(b => b.id === botA.id
+        ? { ...b, activeSessionId: 'sess-side-current', hermesPreview: { sessionId: 'sess-legacy-main', text: 'prev', createdAt: 5 } }
+        : b)
+    }))
+    const rpc = vi.fn(async (req: Record<string, unknown>) => {
+      if (req.op === 'listSessions' && req.mainOnly) return { ok: true, data: [] }
+      if (req.op === 'listSessions') {
+        return {
+          ok: true,
+          data: [
+            { id: 'sess-side-current', title: 'Current side', archived: false },
+            { id: 'sess-legacy-main', title: 'Legacy main', archived: false }
+          ]
+        }
+      }
+      if (req.op === 'getSessionMessages' && req.sessionId === 'sess-legacy-main') {
+        return { ok: true, data: [{ id: 'hermes_30', role: 'assistant', text: 'legacy main history', createdAt: 30 }] }
+      }
+      return { ok: true, data: [] }
+    })
+    vi.stubGlobal('window', { electron: { hermes: { rpc } } })
+
+    await state().openMainHermesChat(botA.id)
+
+    expect(state().bots.find(b => b.id === botA.id)?.activeSessionId).toBe('sess-legacy-main')
+    expect(state().messages[botA.id]?.map(m => m.text)).toEqual(['legacy main history'])
+    expect(state().chatActionErrors[botA.id]).toBeUndefined()
+  })
+
+  it('still prefers canonical Bot Chat over a remembered pre-side-chat session without extra fallback RPCs', async () => {
+    const rpc = vi.fn(async (req: Record<string, unknown>) => {
+      if (req.op === 'createSession') return { ok: true, data: { id: 'draft_canon' } }
+      if (req.op === 'listSessions' && req.mainOnly) {
+        return { ok: true, data: [{ id: 'sess-canonical-main', title: 'Bot Chat', archived: false }] }
+      }
+      if (req.op === 'getSessionMessages') {
+        return { ok: true, data: [{ id: 'hermes_40', role: 'assistant', text: 'canonical main', createdAt: 40 }] }
+      }
+      return { ok: true, data: [] }
+    })
+    vi.stubGlobal('window', { electron: { hermes: { rpc } } })
+
+    expect(await state().startNewHermesSession(botA.id)).toBe(true)
+    await state().openMainHermesChat(botA.id)
+
+    expect(state().bots.find(b => b.id === botA.id)?.activeSessionId).toBe('sess-canonical-main')
+    expect(rpc.mock.calls.filter(([req]) => req.op === 'listSessions')).toHaveLength(1)
+  })
+
+  it('exits a temporary draft cleanly back to the empty main chat when the bot has no stored sessions yet', async () => {
+    useBotStore.setState(s => ({
+      bots: s.bots.map(b => b.id === botA.id ? { ...b, activeSessionId: 'draft_empty_1' } : b)
+    }))
+    const rpc = vi.fn(async (req: Record<string, unknown>) => {
+      if (req.op === 'listSessions') return { ok: true, data: [] }
+      return { ok: true, data: [] }
+    })
+    vi.stubGlobal('window', { electron: { hermes: { rpc } } })
+
+    await state().openMainHermesChat(botA.id)
+
+    expect(state().bots.find(b => b.id === botA.id)?.activeSessionId).toBeUndefined()
+    expect(state().chatActionErrors[botA.id]).toBeUndefined()
+    expect(useHermesSessionActivity.getState().discoveredEmpty[botA.id]).toBe(true)
+  })
+
+  it('discards stale fallback listSessions response if user switched away while returning to main', async () => {
+    const fallbackGate = deferred<unknown>()
+    const rpc = vi.fn((req: Record<string, unknown>) => {
+      if (req.op === 'listSessions' && req.mainOnly) return Promise.resolve({ ok: true, data: [] })
+      if (req.op === 'listSessions') return fallbackGate.promise
+      return Promise.resolve({ ok: true, data: [] })
+    })
+    vi.stubGlobal('window', { electron: { hermes: { rpc } } })
+
+    const opening = state().openMainHermesChat(botA.id)
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(2))
+    state().selectBot(botB.id)
+    fallbackGate.resolve({ ok: true, data: [{ id: 'sess-fallback', title: 'Other', archived: false }] })
+    await opening
+
+    expect(state().bots.find(b => b.id === botA.id)?.activeSessionId).toBe('sess-a-old')
+    expect(state().chatActionErrors[botA.id]).toBeUndefined()
+  })
+
+  it('creates replacement draft with title Bot Chat during deletion recovery when no canonical Bot Chat remains', async () => {
+    const createGate = deferred<unknown>()
+    const rpc = vi.fn((req: Record<string, unknown>) => {
+      if (req.op === 'listSessions') return Promise.resolve({ ok: true, data: [] })
+      if (req.op === 'createSession') return createGate.promise
+      return Promise.resolve({ ok: true, data: [] })
+    })
+    vi.stubGlobal('window', { electron: { hermes: { rpc } } })
+
+    const finishing = state().finishHermesSessionDeletion(botA.id, accA, 'sess-a-old')
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith({
+      accountId: accA,
+      op: 'createSession',
+      title: 'Bot Chat'
+    }))
+    // No transient "这个 Bot 还没有主对话。" banner while replacement draft is being created
+    expect(state().chatActionErrors[botA.id]).toBeUndefined()
+
+    createGate.resolve({ ok: true, data: { id: 'draft_recovered_main' } })
+    await finishing
+
+    expect(state().bots.find(b => b.id === botA.id)?.activeSessionId).toBe('draft_recovered_main')
+    expect(state().chatActionErrors[botA.id]).toBeUndefined()
+  })
+
+  it('remembers the original conversation when switching via switchHermesSession (history/side-chat) and does not reverse-remember the side chat on return', async () => {
+    const rpc = vi.fn(async (req: Record<string, unknown>): Promise<{ ok: boolean; data: unknown }> => {
+      if (req.op === 'createSession') return { ok: true, data: { id: 'draft_after_return' } }
+      if (req.op === 'listSessions' && req.mainOnly) return { ok: true, data: [] }
+      if (req.op === 'listSessions') {
+        return {
+          ok: true,
+          data: [
+            { id: 'sess-side-opened', title: '侧边追问', source: 'gui', archived: false },
+            { id: 'sess-other-side', title: '另一个子对话', source: 'gui', archived: false },
+            { id: 'sess-a-old', title: 'Original Main', source: 'gui', archived: false }
+          ]
+        }
+      }
+      if (req.op === 'getSessionMessages') {
+        return { ok: true, data: [{ id: `hermes_${req.sessionId}`, role: 'assistant', text: `history:${req.sessionId}`, createdAt: 50 }] }
+      }
+      return { ok: true, data: [] }
+    })
+    vi.stubGlobal('window', { electron: { hermes: { rpc } } })
+
+    // Switch away from sess-a-old via switchHermesSession (e.g. SideChatPane "open in main" or history list), then hop to another side chat
+    await state().switchHermesSession(botA.id, 'sess-side-opened')
+    useBotStore.setState(s => ({
+      bots: s.bots.map(b => b.id === botA.id
+        ? { ...b, hermesPreview: { sessionId: 'sess-side-opened', text: 'side preview', createdAt: 55 } }
+        : b)
+    }))
+    await state().switchHermesSession(botA.id, 'sess-other-side')
+    useBotStore.setState(s => ({
+      bots: s.bots.map(b => b.id === botA.id
+        ? { ...b, hermesPreview: { sessionId: 'sess-other-side', text: 'other side preview', createdAt: 60 } }
+        : b)
+    }))
+
+    await state().openMainHermesChat(botA.id)
+
+    expect(state().bots.find(b => b.id === botA.id)?.activeSessionId).toBe('sess-a-old')
+    expect(state().messages[botA.id]?.map(m => m.text)).toEqual(['history:sess-a-old'])
+    expect(state().chatActionErrors[botA.id]).toBeUndefined()
+
+    // Now start a new draft from sess-a-old; returning to main must go back to sess-a-old, not the previously left sess-other-side
+    expect(await state().startNewHermesSession(botA.id, '临时对话')).toBe(true)
+    await state().openMainHermesChat(botA.id)
+    expect(state().bots.find(b => b.id === botA.id)?.activeSessionId).toBe('sess-a-old')
+  })
+
+  it('exits a legacy sessionKey temporary chat cleanly back to the empty main chat when the bot has no stored sessions', async () => {
+    useBotStore.setState(s => ({
+      bots: s.bots.map(b => b.id === botA.id ? { ...b, activeSessionId: undefined, hermesSessionKey: 'hermes_legacy_1' } : b)
+    }))
+    const rpc = vi.fn(async (req: Record<string, unknown>) => {
+      if (req.op === 'listSessions') return { ok: true, data: [] }
+      return { ok: true, data: [] }
+    })
+    vi.stubGlobal('window', { electron: { hermes: { rpc } } })
+
+    await state().openMainHermesChat(botA.id)
+
+    const updated = state().bots.find(b => b.id === botA.id)
+    expect(updated?.activeSessionId).toBeUndefined()
+    expect(updated?.hermesSessionKey).toBeUndefined()
+    expect(state().chatActionErrors[botA.id]).toBeUndefined()
+    expect(useHermesSessionActivity.getState().discoveredEmpty[botA.id]).toBe(true)
+  })
 })
