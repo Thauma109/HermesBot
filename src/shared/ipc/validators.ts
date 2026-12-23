@@ -2795,3 +2795,97 @@ export function validateGetLearningNodeRequest(
   const id = requireSafeIdentifier(record['id'], 'id')
   return { accountId, op: 'getLearningNode', id }
 }
+
+export const MAX_SIDE_CHAT_TEXT_LENGTH = 100_000
+export const MAX_SIDE_CHAT_TITLE_LENGTH = 200
+
+export function validateSideChatSendRequest(
+  raw: unknown
+): Extract<HermesChatRpcRequest, { op: 'sideChatSend' }> {
+  if (!isPlainRecord(raw)) {
+    throw new TypeError('Invalid sideChatSend request')
+  }
+  const accountId = validateNonColonAccountId(raw['accountId'])
+  if (raw['op'] !== 'sideChatSend') {
+    throw new TypeError('Invalid sideChatSend op')
+  }
+  const requestId = requireSafeIdentifier(raw['requestId'], 'requestId')
+  const sessionId = optionalSafeIdentifier(raw['sessionId'], 'sessionId')
+  const rawText = raw['text']
+  if (typeof rawText !== 'string' || !rawText.trim() || MESSAGE_CONTENT_CONTROL_CHARS_RE.test(rawText)) {
+    throw new TypeError('Invalid sideChatSend text')
+  }
+  if (rawText.length > MAX_SIDE_CHAT_TEXT_LENGTH) {
+    throw new RangeError(`Side chat text exceeds maximum length of ${MAX_SIDE_CHAT_TEXT_LENGTH}`)
+  }
+  let title: string | undefined
+  if (raw['title'] !== undefined) {
+    if (typeof raw['title'] !== 'string' || CONTROL_CHARS_RE.test(raw['title']) || !raw['title'].trim()) {
+      throw new TypeError('Invalid sideChatSend title')
+    }
+    const trimmed = raw['title'].trim()
+    if (trimmed.length > MAX_SIDE_CHAT_TITLE_LENGTH) {
+      throw new RangeError(`Side chat title exceeds maximum length of ${MAX_SIDE_CHAT_TITLE_LENGTH}`)
+    }
+    title = trimmed
+  }
+  let model: string | undefined
+  if (raw['model'] !== undefined) {
+    if (typeof raw['model'] !== 'string' || CONTROL_CHARS_RE.test(raw['model']) || !raw['model'].trim() || raw['model'].trim().length > 256) {
+      throw new TypeError('Invalid sideChatSend model')
+    }
+    model = raw['model'].trim()
+  }
+  return {
+    accountId,
+    op: 'sideChatSend',
+    requestId,
+    text: rawText,
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(title !== undefined ? { title } : {}),
+    ...(model !== undefined ? { model } : {})
+  }
+}
+
+export function validateSideChatStopRequest(
+  raw: unknown
+): Extract<HermesChatRpcRequest, { op: 'sideChatStop' }> {
+  if (!isPlainRecord(raw)) {
+    throw new TypeError('Invalid sideChatStop request')
+  }
+  const accountId = validateNonColonAccountId(raw['accountId'])
+  if (raw['op'] !== 'sideChatStop') {
+    throw new TypeError('Invalid sideChatStop op')
+  }
+  const requestId = requireSafeIdentifier(raw['requestId'], 'requestId')
+  return { accountId, op: 'sideChatStop', requestId }
+}
+
+export const MAX_BOT_GROUP_NAME_LENGTH = 64
+
+export function validateSetProfileBotGroupRequest(
+  raw: unknown
+): Extract<HermesAdminRpcRequest, { op: 'setProfileBotGroup' }> {
+  if (!isPlainRecord(raw)) {
+    throw new TypeError('Invalid setProfileBotGroup request')
+  }
+  const accountId = validateNonColonAccountId(raw['accountId'])
+  if (raw['op'] !== 'setProfileBotGroup') {
+    throw new TypeError('Invalid setProfileBotGroup op')
+  }
+  const rawGroup = raw['group']
+  if (rawGroup === null) {
+    return { accountId, op: 'setProfileBotGroup', group: null }
+  }
+  if (typeof rawGroup !== 'string' || CONTROL_CHARS_RE.test(rawGroup)) {
+    throw new TypeError('Invalid setProfileBotGroup group')
+  }
+  const trimmed = rawGroup.trim()
+  if (!trimmed) {
+    return { accountId, op: 'setProfileBotGroup', group: null }
+  }
+  if (trimmed.length > MAX_BOT_GROUP_NAME_LENGTH) {
+    throw new RangeError(`Bot group name exceeds maximum length of ${MAX_BOT_GROUP_NAME_LENGTH}`)
+  }
+  return { accountId, op: 'setProfileBotGroup', group: trimmed }
+}

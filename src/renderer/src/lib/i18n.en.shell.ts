@@ -166,5 +166,18 @@ export const EN_SHELL: Record<string, string> = {
   '请选择…': 'Select…',
   '状态暂未确认': 'Status unconfirmed',
   '等待操作': 'Action required',
-  '正在处理': 'Working'
+  '正在处理': 'Working',
+  '完成选择': 'Done picking',
+  '添加 Bot': 'Add bots',
+  '移出分组': 'Remove from section',
+  '移回默认分组': 'Move back to default section',
+  '暂无 Bot，点击右上角「添加 Bot」归入后将自动同步到网关': 'No bots yet. Click "Add bots" to assign bots and sync to the gateway.',
+  '点击 Bot 加入当前分组': 'Click a bot to add it to this section',
+  '输入分组名后按 Enter 创建': 'Press Enter to create this section',
+  '输入分组名称，如「学习」「工作」…': 'Section name, e.g. Study, Work…',
+  '新分组名称': 'New section name',
+  '创建': 'Create',
+  '未分组': 'Ungrouped',
+  '所有 Bot 都已归入自定义分组': 'All bots are organized into custom sections',
+  '新建自定义分组，将 Bot 分类整理并同步到网关': 'Create a custom section to organize bots and sync with your gateway'
 }

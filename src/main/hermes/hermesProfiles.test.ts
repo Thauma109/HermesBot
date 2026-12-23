@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
-import { readDashboardProfiles } from './hermesProfiles'
+import { DashboardError } from './hermesDashboard'
+import { readDashboardProfiles, setDashboardProfileGroup } from './hermesProfiles'
 
 it('preserves explicit Bot Mode titles, display names and Desktop HSL swatches', async () => {
   const call = vi.fn().mockResolvedValue({ profiles: [
@@ -74,4 +75,114 @@ it('reads only shape and color metadata even when profiles advertise photo, pet,
   expect(rows[3].head).toEqual({ form: 'drop', color: 'ink' })
   expect(rows[6].head?.form).toBe('heart')
   expect(call).toHaveBeenCalledExactlyOnceWith('profiles.list', { include_sessions: false })
+})
+
+it('reads botGroup from sectionId/sectionName and ignores group/groups (Group Chats) and virtual Pinned section', async () => {
+  const call = vi.fn().mockResolvedValue({
+    profiles: [
+      {
+        name: 'default',
+        display_name: '小粒',
+        ui_meta: {
+          'hermes-bots': {
+            group: '某个群聊',
+            groups: ['某个群聊'],
+            pinned: true,
+            sectionId: 'hermes-hq-pinned',
+            sectionName: 'Pinned',
+            pinnedFrom: null,
+            color: 'hsl(150 68% 58%)',
+            shape: 'cloud'
+          },
+          'hermes-hq-sync.sessions': {
+            data: { botGroupOrder: ['考研', '开发'] }
+          }
+        }
+      },
+      {
+        name: 'math',
+        display_name: '点点',
+        ui_meta: {
+          'hermes-bots': {
+            group: '学习群',
+            groups: ['学习群'],
+            sectionId: 'hq-sec-study',
+            sectionName: '考研',
+            shape: 'triangle',
+            color: '#3769ec'
+          }
+        }
+      },
+      {
+        name: 'code',
+        display_name: '代码',
+        ui_meta: {
+          'hermes-bots': {
+            pinned: true,
+            sectionId: 'hermes-hq-pinned',
+            sectionName: 'Pinned',
+            pinnedFrom: { sectionId: 'hq-sec-dev', sectionName: '开发' },
+            shape: 'squircle',
+            color: '#70788b'
+          }
+        }
+      }
+    ]
+  })
+
+  const rows = await readDashboardProfiles({ call })
+  expect(rows[0].botGroup).toBeUndefined()
+  expect(rows[0].botGroupOrder).toEqual(['考研', '开发'])
+  expect(rows[1].botGroup).toBe('考研')
+  expect(rows[2].botGroup).toBe('开发')
+})
+
+it('writes sectionId/sectionName via profiles.configure without touching group/groups and reuses matching sectionId', async () => {
+  const call = vi.fn()
+    .mockResolvedValueOnce({
+      profiles: [
+        {
+          name: 'english',
+          ui_meta: { 'hermes-bots': { sectionId: 'hq-sec-study', sectionName: '考研' } }
+        },
+        {
+          name: 'math',
+          ui_meta_revisions: { 'hermes-bots': 3 },
+          ui_meta: { 'hermes-bots': { custom: true, color: '#3769ec', shape: 'triangle', group: null, groups: [] } }
+        }
+      ]
+    })
+    .mockRejectedValueOnce(new DashboardError('revision conflict', 409, 'revision_conflict'))
+    .mockResolvedValueOnce({
+      profiles: [
+        {
+          name: 'english',
+          ui_meta: { 'hermes-bots': { sectionId: 'hq-sec-study', sectionName: '考研' } }
+        },
+        {
+          name: 'math',
+          ui_meta_revisions: { 'hermes-bots': 4 },
+          ui_meta: { 'hermes-bots': { custom: true, color: '#3769ec', shape: 'triangle', group: '原群聊', groups: ['原群聊'] } }
+        }
+      ]
+    })
+    .mockResolvedValueOnce({ applied: { ui_meta: true }, ui_meta_revisions: { 'hermes-bots': 5 } })
+
+  const res = await setDashboardProfileGroup({ call }, 'math', '考研')
+  expect(res).toEqual({ profile: 'math', group: '考研', desktopRevision: 5 })
+  expect(call).toHaveBeenLastCalledWith('profiles.configure', {
+    name: 'math',
+    ui_meta: {
+      'hermes-bots': {
+        custom: true,
+        color: '#3769ec',
+        shape: 'triangle',
+        group: '原群聊',
+        groups: ['原群聊'],
+        sectionId: 'hq-sec-study',
+        sectionName: '考研'
+      }
+    },
+    ui_meta_expected_revisions: { 'hermes-bots': 4 }
+  })
 })

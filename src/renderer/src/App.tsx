@@ -37,6 +37,7 @@ import { useHermesGroupChats } from '@/store/hermesGroupChats'
 import { startHermesQuotaPolling } from '@/store/hermesProviderQuota'
 import { startHermesRelayWaitExpiry } from '@/store/hermesRelayWork'
 import { startPrefsSync, usePrefsStore } from '@/store/prefsStore'
+import { useSafeSideChatOpen } from '@/store/sideChatStore'
 
 const SettingsView = lazy(() => import('@/components/settings/SettingsView').then(({ SettingsView }) => ({ default: SettingsView })))
 const InfoPanel = lazy(() => import('@/components/info/InfoPanel').then(({ InfoPanel }) => ({ default: InfoPanel })))
@@ -55,6 +56,9 @@ const DocumentCanvasPane = lazy(() =>
 )
 const NativeDocumentDialog = lazy(() =>
   import('@/components/chat/NativeDocumentDialog').then(({ NativeDocumentDialog }) => ({ default: NativeDocumentDialog }))
+)
+const SideChatPane = lazy(() =>
+  import('@/components/chat/SideChatPane').then(({ SideChatPane }) => ({ default: SideChatPane }))
 )
 
 function OnDemandDialog({ open, children }: { open: boolean; children: ReactNode }) {
@@ -466,12 +470,14 @@ export default function App() {
     })
   }, [])
 
+  const sideChatOpen = useSafeSideChatOpen() && !selectedGroupChat
+
   return (
     <>
       <div className="relative isolate h-full">
         <AppShell
           asideOpen={infoOpen}
-          readingPane={paneDocument && (
+          readingPane={paneDocument ? (
             <ErrorBoundary surface={t('右侧阅读')} resetKey={`${paneDocument.replyId ?? ''}:${paneDocument.path ?? paneDocument.title}`}>
               <Suspense fallback={null}>
                 <DocumentCanvasPane
@@ -482,7 +488,13 @@ export default function App() {
                 />
               </Suspense>
             </ErrorBoundary>
-          )}
+          ) : sideChatOpen ? (
+            <ErrorBoundary surface={t('侧边追问')}>
+              <Suspense fallback={null}>
+                <SideChatPane />
+              </Suspense>
+            </ErrorBoundary>
+          ) : undefined}
           sidebar={collapsed => <Sidebar collapsed={collapsed} connections={connections} quotaAccountIds={quotaAccountIds} />}
           main={
             selectedGroupChat ? (

@@ -181,12 +181,33 @@ export function Composer({ bot, viewKey, account, typing = false, sending = fals
     if (activeSuggestion) document.getElementById(menuId + '-' + activeSuggestion.name)?.scrollIntoView({ block: 'nearest' })
   }, [activeSuggestion, menuId])
 
-  // The palette asks for focus after jumping to a bot.
+  // The palette asks for focus after jumping to a bot, and Side Chat can insert conclusions into the draft.
   useLayoutEffect(() => {
     const focus = () => textareaRef.current?.focus()
+    const insertText = (event: Event) => {
+      const detail = (event as CustomEvent<{ botId?: string; text?: string }>).detail
+      if (!detail?.text || (detail.botId && detail.botId !== bot.id)) return
+      const currentScope = committedScope.current
+      const existing = composerDrafts.get(currentScope) ?? ''
+      const next = existing.trim()
+        ? `${existing.trimEnd()}\n\n${detail.text.trim()}`
+        : detail.text.trim()
+      saveComposerDraft(currentScope, next)
+      const field = textareaRef.current
+      if (field) {
+        field.focus()
+        requestAnimationFrame(() => {
+          field.setSelectionRange(next.length, next.length)
+        })
+      }
+    }
     window.addEventListener('hermes-bot:focus-composer', focus)
-    return () => window.removeEventListener('hermes-bot:focus-composer', focus)
-  }, [])
+    window.addEventListener('hermes-bot:insert-composer-text', insertText)
+    return () => {
+      window.removeEventListener('hermes-bot:focus-composer', focus)
+      window.removeEventListener('hermes-bot:insert-composer-text', insertText)
+    }
+  }, [bot.id])
 
   useEffect(() => {
     const textarea = textareaRef.current

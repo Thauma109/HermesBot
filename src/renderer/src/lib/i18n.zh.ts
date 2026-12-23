@@ -134,6 +134,7 @@ export const ZH: Record<string, string> = {
   "Delete section": "删除分组",
   "New section": "新建分组",
   "Configure sections": "管理分组",
+  "Organize bots into sidebar sections and sync with your Hermes gateway.": "管理侧边栏 Bot 分组，并与已连接的 Hermes 网关同步。",
   "Idle": "空闲",
   "Running": "运行中",
   "Background scripts running · {count}": "后台脚本运行中 · {count}",

@@ -83,3 +83,13 @@ export type HermesMainEvent =
       pending: HermesApprovalView[]
       clarifies?: HermesClarifyView[]
     }
+  | {
+      type: 'sideChatStream'
+      accountId: string
+      requestId: string
+      sessionId?: string
+      messageId: string
+      text: string
+      done: boolean
+      tools?: MuseToolCallView[]
+    }

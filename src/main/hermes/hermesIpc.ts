@@ -100,6 +100,9 @@ import {
   validateVoiceChunkPayload,
   validateVoiceStreamControlRequest,
   validateVoiceStreamStartRequest,
+  validateSideChatSendRequest,
+  validateSideChatStopRequest,
+  validateSetProfileBotGroupRequest,
   type HermesAuthStatus,
   type HermesClarifyView,
   type HermesConfigureRequest,
@@ -122,6 +125,7 @@ import { syncDashboardProfiles, checkDashboardDirect, clearDashboardState, dashb
 import { DashboardTurnError } from './hermesDashboardSend'
 import { dispatchVoiceChunk, expiredAuthOwners, resetIdleDashboardTransports, setDashboardAuthExpiredListener, setDashboardVoiceTranscriptListener } from './hermesDashboardCore'
 import { setDashboardGroupsChangedListener, setDashboardSessionsChangedListener } from './hermesDashboardSessionChanges'
+import { cancelSideChatRunsForAccount, sendSideChatMessage, stopSideChatRun } from './hermesSideChat'
 import type { HermesTurnEvent } from '../../adapters/hermes/events'
 import * as accountProxy from '../accountProxy'
 import { isAllowedRendererOrigin } from '../rendererOrigin'
@@ -209,9 +213,11 @@ function broadcast(payload: HermesTurnEvent): boolean {
 
 const gatewayDeletionEffects = {
   stop(owner: string, accounts: string[]) {
+    cancelSideChatRunsForAccount(owner, owner)
     clearDashboardState(owner, owner, true)
     for (const accountId of accounts) {
       cancelAllHermesRuns(accountId)
+      cancelSideChatRunsForAccount(accountId, owner)
       clearDashboardState(accountId, owner, true)
     }
   },
@@ -635,6 +641,12 @@ export function validateHermesRpcInput(
         return validateApplyChannelQrOnboardingRequest
       case 'cancelChannelQrOnboarding':
         return validateCancelChannelQrOnboardingRequest
+      case 'sideChatSend':
+        return validateSideChatSendRequest
+      case 'sideChatStop':
+        return validateSideChatStopRequest
+      case 'setProfileBotGroup':
+        return validateSetProfileBotGroupRequest
       default:
         return undefined
     }
@@ -669,6 +681,24 @@ async function runHermesRpc(
       if (typeof req.enabled !== 'boolean') throw new DashboardError('桌面通知设置无效')
       notificationsEnabled = req.enabled
       return { ok: true, data: { enabled: notificationsEnabled } }
+    }
+    if (req.op === 'sideChatStop') {
+      return { ok: true, data: await stopSideChatRun(req.accountId, req.requestId) }
+    }
+    if (req.op === 'sideChatSend') {
+      const result = await sendSideChatMessage(req, (delta) => {
+        broadcast({
+          type: 'sideChatStream',
+          accountId: req.accountId,
+          requestId: req.requestId,
+          sessionId: delta.sessionId,
+          messageId: delta.messageId,
+          text: delta.text,
+          done: delta.done,
+          ...(delta.tools?.length ? { tools: delta.tools } : {})
+        })
+      })
+      return { ok: true, data: result }
     }
     const dashboard = getHermesAccountMetadata(req.accountId)?.authMode === 'dashboard'
     if (dashboard && req.op !== 'sendMessage' && req.op !== 'setModel') {
@@ -707,6 +737,8 @@ async function runHermesRpc(
         throw new DashboardError('切换会话模型与思考深度需要连接 Hermes Dashboard', 501)
       case 'createProfileBot':
         throw new DashboardError('新建 Bot 需要连接 Hermes Dashboard', 501)
+      case 'setProfileBotGroup':
+        throw new DashboardError('同步 Bot 分组需要连接 Hermes Dashboard', 501)
       case 'getSidebarSessions':
       case 'getSessionTimeline':
       case 'getSessionMessagesAround':
@@ -946,7 +978,16 @@ async function runHermesRpc(
     }
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
-      return { ok: false, status: 0, code: 'aborted', message: error.message }
+      const abortSessionId = typeof (error as Error & { sessionId?: unknown }).sessionId === 'string'
+        ? (error as Error & { sessionId?: string }).sessionId
+        : undefined
+      return {
+        ok: false,
+        status: 0,
+        code: 'aborted',
+        message: error.message,
+        ...(abortSessionId ? { sessionId: abortSessionId } : {})
+      }
     }
     if (error instanceof DashboardError) {
       const sanitized = sanitizeErrorDetail(error.message)
