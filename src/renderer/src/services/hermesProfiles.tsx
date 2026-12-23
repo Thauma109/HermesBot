@@ -1,12 +1,14 @@
 import { gatewayQueue } from './gatewayScheduling'
+import { hasPendingBotGroupWrite } from './hermesBotGroups'
 import { getBridge } from '@/lib/bridge'
 import { t } from '@/lib/i18n'
-import { canUseDashboardLogin, canSendFromAccount, isVisibleHermesBot } from '@/lib/selectors'
+import { canUseDashboardLogin, canSendFromAccount, isDefaultSidebarGroup, isVisibleHermesBot } from '@/lib/selectors'
+import { createId } from '@shared/id'
 import { HERMES_PREVIEW_DEADLINE_MS, hermesHistoryPollInterval } from '@/services/hermesSessionChanges'
 import { withDeadline } from '@/store/delivery'
 import { useBotStore } from '@/store/botStore'
 import { hermesLoginVersion } from '@/store/hermesLogin'
-import type { Bot } from '@/types'
+import type { Bot, BotGroup } from '@/types'
 import type { HermesAuthStatus, HermesProfileView, HermesSidebarSessionsResult } from '@shared/ipc'
 
 function sameHermesFace(a: Bot['hermesFace'], b: NonNullable<Bot['hermesFace']>): boolean {
@@ -19,12 +21,26 @@ function sameHermesFace(a: Bot['hermesFace'], b: NonNullable<Bot['hermesFace']>)
     a.color === b.color &&
     a.animated === b.animated &&
     a.group === b.group &&
+    a.botGroup === b.botGroup &&
     a.appearanceRevisions?.head === b.appearanceRevisions?.head &&
     a.appearanceRevisions?.desktop === b.appearanceRevisions?.desktop &&
     a.head?.form === b.head?.form &&
     a.head?.color === b.head?.color &&
     a.head?.fill === b.head?.fill
   )
+}
+
+function findMatchingSidebarGroup(groups: readonly BotGroup[], name: string): BotGroup | undefined {
+  const trimmed = name.trim()
+  if (!trimmed) return undefined
+  return (
+    groups.find((g) => g.name.trim() === trimmed) ??
+    groups.find((g) => g.name.trim().toLowerCase() === trimmed.toLowerCase())
+  )
+}
+
+function findDefaultSidebarGroup(groups: readonly BotGroup[]): BotGroup | undefined {
+  return groups.find(isDefaultSidebarGroup) ?? groups[0]
 }
 
 export type HermesProfileSyncResult = { added: number; total: number; group: string; accountIds: readonly string[] }
@@ -321,10 +337,29 @@ function applyProfiles(
     initialSelected?.hermesFace && initialState.accounts[initialSelected.activeAccountId]?.gatewaySignedOut === true
   )
   const hadNoVisibleSelection = !initialSelected || initialSelectedDisconnected
-  const botUpdates = new Map<string, { name: string; hermesFace: NonNullable<Bot['hermesFace']>; hermesRuntime: NonNullable<Bot['hermesRuntime']> }>()
+  const botUpdates = new Map<string, { name: string; hermesFace: NonNullable<Bot['hermesFace']>; hermesRuntime: NonNullable<Bot['hermesRuntime']>; targetGroupName?: string | null }>()
   const accountDisplayUpdates = new Map<string, string>()
   const restoredAccountIds: string[] = []
   const newRows: Array<{ row: HermesProfileView; hermesFace: NonNullable<Bot['hermesFace']>; hermesRuntime: NonNullable<Bot['hermesRuntime']> }> = []
+  const gatewayGroupOrder = rows.find((row) => Array.isArray(row.botGroupOrder) && row.botGroupOrder.length > 0)?.botGroupOrder ?? []
+  const neededGroupNames: string[] = []
+  const rememberGroupName = (name: string | undefined) => {
+    const trimmed = name?.trim()
+    if (!trimmed) return
+    if (!neededGroupNames.some((existing) => existing.toLowerCase() === trimmed.toLowerCase())) {
+      neededGroupNames.push(trimmed)
+    }
+  }
+  const activeGatewayGroups = new Set(
+    rows
+      .filter((row) => !hasPendingBotGroupWrite(row.accountId) && row.botGroup?.trim())
+      .map((row) => row.botGroup!.trim().toLowerCase())
+  )
+  for (const orderedName of gatewayGroupOrder) {
+    if (activeGatewayGroups.has(orderedName.trim().toLowerCase())) {
+      rememberGroupName(orderedName)
+    }
+  }
 
   for (const row of rows) {
     const bot = initialState.bots.find(item => item.platformId === 'hermes' && item.accountIds.includes(row.accountId))
@@ -333,24 +368,76 @@ function applyProfiles(
     const nextRevisions = row.appearanceRevisions
     if (existingRevisions && nextRevisions && bot?.hermesFace?.group === row.group &&
         (existingRevisions.head > nextRevisions.head || existingRevisions.desktop > nextRevisions.desktop)) continue
-    const hermesFace = { accountId: row.accountId, head: row.head, appearanceRevisions: nextRevisions, title: row.title, profile: row.profile, shape: row.shape, color: row.color, animated: row.animated, group: row.group }
+    const writePending = hasPendingBotGroupWrite(row.accountId)
+    const effectiveBotGroup = writePending ? bot?.hermesFace?.botGroup : row.botGroup
+    const hermesFace = {
+      accountId: row.accountId,
+      head: row.head,
+      appearanceRevisions: nextRevisions,
+      title: row.title,
+      profile: row.profile,
+      shape: row.shape,
+      color: row.color,
+      animated: row.animated,
+      group: row.group,
+      ...(effectiveBotGroup ? { botGroup: effectiveBotGroup } : {})
+    }
     if (bot) {
       const hasLocalName = bot.name !== bot.hermesFace?.title && bot.name !== row.profile && bot.name !== 'Hermes'
       const gatewayTitleUnchanged = Boolean(bot.hermesFace && bot.hermesFace.title === row.title)
       const name = (row.title === '未命名 Bot' || gatewayTitleUnchanged) && hasLocalName ? bot.name : row.title
       const account = initialState.accounts[row.accountId]
       if (account?.gatewaySignedOut) restoredAccountIds.push(row.accountId)
-      if (name !== bot.name || (account && account.displayName !== name) || bot.hermesRuntime?.model !== row.model || bot.hermesRuntime?.provider !== row.provider || !bot.avatarShape || bot.avatar !== undefined || !sameHermesFace(bot.hermesFace, hermesFace)) {
-        botUpdates.set(bot.id, { name, hermesFace, hermesRuntime })
+
+      let targetGroupName: string | null | undefined
+      if (!writePending) {
+        const currentGroup = initialState.groups.find((g) => g.id === bot.groupId)
+        if (row.botGroup) {
+          if (!currentGroup || currentGroup.name.trim().toLowerCase() !== row.botGroup.trim().toLowerCase()) {
+            targetGroupName = row.botGroup.trim()
+            rememberGroupName(targetGroupName)
+          }
+        } else if (bot.hermesFace?.botGroup) {
+          // Was previously in a gateway-synced group and was ungrouped on the gateway.
+          if (currentGroup && !isDefaultSidebarGroup(currentGroup)) {
+            targetGroupName = null
+          }
+        }
+      }
+
+      if (
+        targetGroupName !== undefined ||
+        name !== bot.name ||
+        (account && account.displayName !== name) ||
+        bot.hermesRuntime?.model !== row.model ||
+        bot.hermesRuntime?.provider !== row.provider ||
+        !bot.avatarShape ||
+        bot.avatar !== undefined ||
+        !sameHermesFace(bot.hermesFace, hermesFace)
+      ) {
+        botUpdates.set(bot.id, { name, hermesFace, hermesRuntime, targetGroupName })
         if (account && account.displayName !== name) accountDisplayUpdates.set(row.accountId, name)
       }
     } else if (all) {
+      if (row.botGroup) rememberGroupName(row.botGroup)
       newRows.push({ row, hermesFace, hermesRuntime })
     }
   }
 
-  if (botUpdates.size > 0 || accountDisplayUpdates.size > 0 || restoredAccountIds.length > 0) {
+  if (botUpdates.size > 0 || accountDisplayUpdates.size > 0 || restoredAccountIds.length > 0 || neededGroupNames.length > 0) {
     useBotStore.setState(s => {
+      let groups = s.groups
+      let collapsedGroups = s.collapsedGroups
+      let groupsChanged = false
+      for (const name of neededGroupNames) {
+        if (!findMatchingSidebarGroup(groups, name)) {
+          const id = createId('grp')
+          groups = [...groups, { id, name }]
+          collapsedGroups = { ...collapsedGroups, [id]: false }
+          groupsChanged = true
+        }
+      }
+
       let accounts = s.accounts
       if (accountDisplayUpdates.size > 0 || restoredAccountIds.length > 0) {
         const nextAccounts = { ...s.accounts }
@@ -377,27 +464,59 @@ function applyProfiles(
         }
         if (changed) accounts = nextAccounts
       }
+
+      const defaultGroup = findDefaultSidebarGroup(groups)
       const bots = botUpdates.size > 0
         ? s.bots.map(b => {
             const update = botUpdates.get(b.id)
-            return update ? { ...b, name: update.name, avatar: undefined, avatarShape: b.avatarShape ?? 'blob', hermesFace: update.hermesFace, hermesRuntime: update.hermesRuntime } : b
+            if (!update) return b
+            let nextGroupId = b.groupId
+            if (update.targetGroupName === null && defaultGroup) {
+              nextGroupId = defaultGroup.id
+            } else if (typeof update.targetGroupName === 'string') {
+              const matched = findMatchingSidebarGroup(groups, update.targetGroupName)
+              if (matched) nextGroupId = matched.id
+            }
+            return {
+              ...b,
+              name: update.name,
+              groupId: nextGroupId,
+              avatar: undefined,
+              avatarShape: b.avatarShape ?? 'blob',
+              hermesFace: update.hermesFace,
+              hermesRuntime: update.hermesRuntime
+            }
           })
         : s.bots
-      return { accounts, bots }
+
+      return {
+        accounts,
+        bots,
+        ...(groupsChanged ? { groups, collapsedGroups } : {})
+      }
     })
   }
 
   let added = 0
   if (newRows.length > 0) {
-    const inputs = newRows.map(({ row, hermesFace, hermesRuntime }) => ({
-      platformId: 'hermes' as const,
-      name: row.title,
-      hermesFace,
-      hermesRuntime,
-      background: true,
-      group: groupChoice,
-      accounts: [{ key: row.accountId, accountId: row.accountId, displayName: row.title, handle: row.profile }]
-    }))
+    const latestGroups = useBotStore.getState().groups
+    const inputs = newRows.map(({ row, hermesFace, hermesRuntime }) => {
+      const matchedBotGroup = row.botGroup ? findMatchingSidebarGroup(latestGroups, row.botGroup) : undefined
+      const rowGroupChoice = row.botGroup
+        ? (matchedBotGroup
+            ? { kind: 'existing' as const, groupId: matchedBotGroup.id }
+            : { kind: 'new' as const, name: row.botGroup })
+        : groupChoice
+      return {
+        platformId: 'hermes' as const,
+        name: row.title,
+        hermesFace,
+        hermesRuntime,
+        background: true,
+        group: rowGroupChoice,
+        accounts: [{ key: row.accountId, accountId: row.accountId, displayName: row.title, handle: row.profile }]
+      }
+    })
     const store = useBotStore.getState()
     if (typeof store.addBots === 'function') {
       added = store.addBots(inputs).length

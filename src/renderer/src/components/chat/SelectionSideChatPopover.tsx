@@ -1,5 +1,5 @@
 import { useEffect, useState, type RefObject } from 'react'
-import { MessageSquarePlus } from 'lucide-react'
+import { ArkSideChatSvg } from '@/components/ui/ArkGlyphs'
 import { useT } from '@/lib/i18n'
 import { useBotStore } from '@/store/botStore'
 import { useSideChatStore } from '@/store/sideChatStore'
@@ -51,7 +51,9 @@ export function SelectionSideChatPopover({
 
   useEffect(() => {
     let raf = 0
+    let draggingSelection = false
     const inspect = () => {
+      if (draggingSelection) return
       const container = containerRef.current
       if (!container || typeof window === 'undefined') {
         setTarget(null)
@@ -91,7 +93,8 @@ export function SelectionSideChatPopover({
         return
       }
       const rawRowId = bubble.dataset.storedRowId
-      const storedRowId = rawRowId && /^\d+$/.test(rawRowId) ? Number(rawRowId) : undefined
+      const parsedRowId = rawRowId && /^\d+$/.test(rawRowId) ? Number(rawRowId) : undefined
+      const storedRowId = parsedRowId !== undefined && Number.isSafeInteger(parsedRowId) && parsedRowId > 0 ? parsedRowId : undefined
       const role = bubble.dataset.messageRole === 'user' ? 'user' : bubble.dataset.messageRole === 'bot' ? 'bot' : undefined
       const clampedX = Math.max(88, Math.min(window.innerWidth - 88, rect.left + rect.width / 2))
       const clampedY = rect.top > 56 ? rect.top - 10 : Math.min(window.innerHeight - 24, rect.bottom + 36)
@@ -115,15 +118,29 @@ export function SelectionSideChatPopover({
       setTarget(null)
     }
 
+    const onMouseDown = (event: MouseEvent) => {
+      const el = event.target instanceof Element ? event.target : null
+      if (el?.closest('[data-selection-side-chat]')) return
+      draggingSelection = true
+      dismiss()
+    }
+
+    const onMouseUp = () => {
+      draggingSelection = false
+      scheduleInspect()
+    }
+
     const container = containerRef.current
-    document.addEventListener('mouseup', scheduleInspect)
+    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('mouseup', onMouseUp)
     document.addEventListener('keyup', scheduleInspect)
     document.addEventListener('selectionchange', scheduleInspect)
     container?.addEventListener('scroll', dismiss, { passive: true })
     window.addEventListener('resize', dismiss)
     return () => {
       cancelAnimationFrame(raf)
-      document.removeEventListener('mouseup', scheduleInspect)
+      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('mouseup', onMouseUp)
       document.removeEventListener('keyup', scheduleInspect)
       document.removeEventListener('selectionchange', scheduleInspect)
       container?.removeEventListener('scroll', dismiss)
@@ -137,6 +154,9 @@ export function SelectionSideChatPopover({
     const matchedMessage = target.messageId
       ? messages.find((m) => m.id === target.messageId)
       : undefined
+    const deliveryAllowsBranch =
+      !matchedMessage?.delivery ||
+      !['queued', 'sending', 'accepted', 'failed'].includes(matchedMessage.delivery)
     // Close any open right-pane reading document so Side Chat takes focus cleanly.
     const botState = useBotStore.getState()
     if (botState.activeDocument) botState.setActiveDocument(null)
@@ -150,7 +170,7 @@ export function SelectionSideChatPopover({
         messageText: matchedMessage?.text,
         role: target.role,
         sourceSessionId: activeSessionId && !activeSessionId.startsWith('draft_') ? activeSessionId : undefined,
-        canBranch: Boolean(canBranch && activeSessionId && !activeSessionId.startsWith('draft_'))
+        canBranch: Boolean(canBranch && activeSessionId && !activeSessionId.startsWith('draft_') && deliveryAllowsBranch)
       }
     })
     window.getSelection()?.removeAllRanges()
@@ -169,7 +189,7 @@ export function SelectionSideChatPopover({
         onClick={openFromSelection}
         className="inline-flex h-7 items-center gap-1.5 rounded-full bg-ink px-2.5 text-[12px] font-medium text-main shadow-float transition-transform hover:scale-[1.02] active:scale-[0.98]"
       >
-        <MessageSquarePlus className="size-3.5 shrink-0" aria-hidden />
+        <ArkSideChatSvg className="size-3.5 shrink-0" aria-hidden />
         <span>{t('侧边追问')}</span>
       </button>
     </div>

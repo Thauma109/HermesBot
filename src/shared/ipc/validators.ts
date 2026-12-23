@@ -2860,3 +2860,32 @@ export function validateSideChatStopRequest(
   const requestId = requireSafeIdentifier(raw['requestId'], 'requestId')
   return { accountId, op: 'sideChatStop', requestId }
 }
+
+export const MAX_BOT_GROUP_NAME_LENGTH = 64
+
+export function validateSetProfileBotGroupRequest(
+  raw: unknown
+): Extract<HermesAdminRpcRequest, { op: 'setProfileBotGroup' }> {
+  if (!isPlainRecord(raw)) {
+    throw new TypeError('Invalid setProfileBotGroup request')
+  }
+  const accountId = validateNonColonAccountId(raw['accountId'])
+  if (raw['op'] !== 'setProfileBotGroup') {
+    throw new TypeError('Invalid setProfileBotGroup op')
+  }
+  const rawGroup = raw['group']
+  if (rawGroup === null) {
+    return { accountId, op: 'setProfileBotGroup', group: null }
+  }
+  if (typeof rawGroup !== 'string' || CONTROL_CHARS_RE.test(rawGroup)) {
+    throw new TypeError('Invalid setProfileBotGroup group')
+  }
+  const trimmed = rawGroup.trim()
+  if (!trimmed) {
+    return { accountId, op: 'setProfileBotGroup', group: null }
+  }
+  if (trimmed.length > MAX_BOT_GROUP_NAME_LENGTH) {
+    throw new RangeError(`Bot group name exceeds maximum length of ${MAX_BOT_GROUP_NAME_LENGTH}`)
+  }
+  return { accountId, op: 'setProfileBotGroup', group: trimmed }
+}

@@ -2,23 +2,19 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardE
 import {
   ArrowUp,
   ArrowUpRight,
-  BookmarkCheck,
-  BookmarkPlus,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
   CornerDownLeft,
   GitBranch,
-  Loader2,
-  MessageSquarePlus,
-  RotateCcw,
   Sparkles,
   Square,
-  Wrench,
   X
 } from 'lucide-react'
 import { PaneHeader } from '@/components/layout/PaneHeader'
+import { getHermesBubbleStyle, getHermesComposerStyle } from '@/components/settings/HermesBubblePreferences'
+import { ArkComposeNewSvg, ArkSideChatSvg } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { useClipboardFeedback } from '@/hooks/useClipboardFeedback'
@@ -26,10 +22,13 @@ import { cn } from '@/lib/cn'
 import { useT } from '@/lib/i18n'
 import { canSendFromAccount } from '@/lib/selectors'
 import { useBotStore } from '@/store/botStore'
+import { usePrefsStore } from '@/store/prefsStore'
 import { useSideChatStore, type SideChatMessage } from '@/store/sideChatStore'
+import { hermesActionLabel } from './hermesChatPresentation'
 import { MarkdownText } from './MarkdownText'
 import { StreamingRevealViewport, useSmoothStreamText } from './StreamingTextReveal'
 import { stabilizeStreamingMarkdown } from './streamingReveal'
+import { TypingIndicator } from './TypingIndicator'
 
 export const INSERT_COMPOSER_TEXT_EVENT = 'hermes-bot:insert-composer-text'
 
@@ -47,10 +46,12 @@ const QUICK_PROMPTS = [
 const SideChatAssistantBubble = memo(function SideChatAssistantBubble({
   message,
   botId,
+  isLatest,
   onInsertToMain
 }: {
   message: SideChatMessage
   botId: string
+  isLatest: boolean
   onInsertToMain: (botId: string, text: string) => void
 }) {
   const t = useT()
@@ -58,49 +59,25 @@ const SideChatAssistantBubble = memo(function SideChatAssistantBubble({
   const isLive = Boolean(message.streaming)
   const { displayedText, isRevealing } = useSmoothStreamText(message.text, isLive, false)
   const renderedText = isRevealing ? stabilizeStreamingMarkdown(displayedText) : message.text
-  const hasTools = Boolean(message.tools?.length)
   const hasText = Boolean(message.text.trim())
 
-  return (
-    <div className="group/side-msg flex flex-col items-start gap-1.5">
-      {hasTools && (
-        <div className="flex flex-wrap items-center gap-1">
-          {message.tools!.map((tool) => (
-            <span
-              key={tool.id}
-              className={cn(
-                'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ring-[0.5px] ring-ink/10',
-                tool.status === 'running'
-                  ? 'bg-composer text-ink-secondary'
-                  : tool.status === 'errored'
-                    ? 'bg-status-error/10 text-status-error-ink'
-                    : 'bg-sunken/70 text-ink-muted'
-              )}
-            >
-              {tool.status === 'running'
-                ? <Loader2 className="size-2.5 animate-spin" aria-hidden />
-                : <Wrench className="size-2.5" aria-hidden />}
-              <span className="max-w-[160px] truncate">{tool.name}</span>
-            </span>
-          ))}
-        </div>
-      )}
+  if (!hasText) return null
 
-      <div className="w-full min-w-0 text-[13.5px] leading-[1.6] text-ink">
-        {hasText ? (
-          <StreamingRevealViewport active={isRevealing}>
-            <MarkdownText text={renderedText} />
-          </StreamingRevealViewport>
-        ) : isLive ? (
-          <span role="status" className="inline-flex items-center gap-1.5 text-[12.5px] text-ink-secondary">
-            <Loader2 className="size-3.5 animate-spin" aria-hidden />
-            {t('正在思考…')}
-          </span>
-        ) : null}
+  return (
+    <div className="group/side-msg flex flex-col items-start gap-1">
+      <div className="chat-text max-w-[94%] min-w-9 rounded-[18px] bg-bubble px-3 py-[7px] text-[14px] leading-[21px] text-ink [overflow-wrap:anywhere]">
+        <StreamingRevealViewport active={isRevealing}>
+          <MarkdownText text={renderedText} />
+        </StreamingRevealViewport>
       </div>
 
-      {!isLive && hasText && (
-        <div className="flex items-center gap-1 pt-0.5 opacity-80 transition-opacity group-hover/side-msg:opacity-100">
+      {!isLive && (
+        <div
+          className={cn(
+            'flex items-center gap-1 pt-0.5 transition-opacity group-hover/side-msg:opacity-100 group-focus-within/side-msg:opacity-100',
+            isLatest || copied ? 'opacity-65' : 'opacity-0'
+          )}
+        >
           <button
             type="button"
             onClick={() => onInsertToMain(botId, message.text)}
@@ -130,7 +107,6 @@ export const SideChatPane = memo(function SideChatPane() {
   const anchor = useSideChatStore((s) => s.anchor)
   const contextMode = useSideChatStore((s) => s.contextMode)
   const sessionId = useSideChatStore((s) => s.sessionId)
-  const promoted = useSideChatStore((s) => s.promoted)
   const messages = useSideChatStore((s) => s.messages)
   const streaming = useSideChatStore((s) => s.streaming)
   const branching = useSideChatStore((s) => s.branching)
@@ -146,16 +122,23 @@ export const SideChatPane = memo(function SideChatPane() {
   const setDraft = useSideChatStore((s) => s.setDraft)
   const sendMessage = useSideChatStore((s) => s.sendMessage)
   const stopStreaming = useSideChatStore((s) => s.stopStreaming)
-  const promoteSession = useSideChatStore((s) => s.promoteSession)
 
   const bot = useBotStore((s) => (botId ? s.bots.find((b) => b.id === botId) : undefined))
   const account = useBotStore((s) => (accountId ? s.accounts[accountId] : undefined))
   const canSend = Boolean(bot && !bot.hermesProfileMissing && canSendFromAccount(account))
+  const bubblePalette = usePrefsStore((s) => s.hermesBubblePalette)
+  const userBubbleStyle = useMemo(() => (bot ? getHermesBubbleStyle(bubblePalette, bot) : undefined), [bubblePalette, bot])
+  const actionStyle = useMemo(() => (bot ? getHermesComposerStyle(bubblePalette, bot) : undefined), [bubblePalette, bot])
 
   const [anchorExpanded, setAnchorExpanded] = useState(false)
   const [insertedToast, setInsertedToast] = useState(false)
+  const insertedToastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => () => {
+    if (insertedToastTimer.current) clearTimeout(insertedToastTimer.current)
+  }, [])
 
   useEffect(() => {
     setAnchorExpanded(false)
@@ -175,32 +158,48 @@ export const SideChatPane = memo(function SideChatPane() {
   }, [draft])
 
   const lastMessageLen = messages.at(-1)?.text.length ?? 0
+  const prevMsgCountRef = useRef(0)
   useEffect(() => {
     const scroller = scrollRef.current
     if (!scroller) return
-    const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140
-    if (nearBottom || streaming) {
+    const appended = messages.length > prevMsgCountRef.current
+    prevMsgCountRef.current = messages.length
+    const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120
+    if (appended || nearBottom) {
       scroller.scrollTop = scroller.scrollHeight
     }
-  }, [messages.length, lastMessageLen, streaming])
+  }, [messages.length, lastMessageLen])
 
   const handleInsertToMain = useCallback((targetBotId: string, text: string) => {
-    window.dispatchEvent(new CustomEvent<InsertComposerTextDetail>(INSERT_COMPOSER_TEXT_EVENT, {
-      detail: { botId: targetBotId, text }
-    }))
+    if (!targetBotId) return
+    const store = useBotStore.getState()
+    const needsSwitch = store.selectedBotId !== targetBotId || Boolean(store.selectedGroupChat)
+    const dispatch = () => {
+      window.dispatchEvent(new CustomEvent<InsertComposerTextDetail>(INSERT_COMPOSER_TEXT_EVENT, {
+        detail: { botId: targetBotId, text }
+      }))
+    }
+    if (needsSwitch) {
+      store.selectBot(targetBotId)
+      requestAnimationFrame(() => requestAnimationFrame(dispatch))
+    } else {
+      dispatch()
+    }
     setInsertedToast(true)
-    setTimeout(() => setInsertedToast(false), 1800)
+    if (insertedToastTimer.current) clearTimeout(insertedToastTimer.current)
+    insertedToastTimer.current = setTimeout(() => {
+      insertedToastTimer.current = undefined
+      setInsertedToast(false)
+    }, 1800)
   }, [])
 
-  const handleOpenInMain = useCallback(async () => {
+  const handleOpenInMain = useCallback(() => {
     if (!botId || !sessionId) return
-    const savedId = await promoteSession()
-    if (!savedId) return
     const store = useBotStore.getState()
     if (store.selectedBotId !== botId) store.selectBot(botId)
-    void store.switchHermesSession(botId, savedId)
+    void store.switchHermesSession(botId, sessionId)
     closeSideChat()
-  }, [botId, sessionId, promoteSession, closeSideChat])
+  }, [botId, sessionId, closeSideChat])
 
   const handleSubmit = useCallback(() => {
     if (!canSend || streaming || !draft.trim()) return
@@ -222,55 +221,52 @@ export const SideChatPane = memo(function SideChatPane() {
   const quoteLines = useMemo(() => (anchor?.quote ?? '').trim(), [anchor?.quote])
   const isLongQuote = quoteLines.length > 180 || quoteLines.split('\n').length > 3
 
+  const lastUserCreatedAt = useMemo(
+    () => messages.findLast((m) => m.role === 'user')?.createdAt,
+    [messages]
+  )
+  const waitingLabel = useMemo(() => {
+    if (branching) return t('正在继承主对话上下文…')
+    if (!streaming) return undefined
+    const last = messages.at(-1)
+    const runningTool = last?.role === 'assistant'
+      ? last.tools?.findLast((call) => call.status === 'running' && call.toolType !== 'hermes-reasoning')
+      : undefined
+    if (runningTool) return hermesActionLabel(runningTool)
+    if (last?.role === 'assistant' && last.text.trim()) return undefined
+    return 'Thinking'
+  }, [branching, streaming, messages, t])
+
   return (
     <div
       data-side-chat-pane=""
       className="flex h-full min-h-0 min-w-0 flex-col bg-main text-ink"
     >
       <PaneHeader className="justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <MessageSquarePlus className="size-4 shrink-0 text-accent-600" aria-hidden />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-[13px] font-semibold text-ink">{t('侧边追问')}</span>
-              {promoted && (
-                <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-status-online/12 px-1.5 py-0.5 text-[10.5px] font-medium text-status-online">
-                  <BookmarkCheck className="size-2.5" aria-hidden />
-                  {t('已保留')}
-                </span>
-              )}
-            </div>
-            {bot && (
-              <p className="truncate text-[11px] leading-3.5 text-ink-muted">{bot.name}</p>
-            )}
-          </div>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <ArkSideChatSvg active className="size-4 shrink-0 text-ink-secondary" aria-hidden />
+          <span className="shrink-0 text-[13.5px] font-semibold tracking-tight text-ink">{t('侧边追问')}</span>
+          {bot && (
+            <span className="truncate text-[12px] text-ink-muted">· {bot.name}</span>
+          )}
         </div>
 
         <div className="no-drag flex shrink-0 items-center gap-0.5">
-          {sessionId && !promoted && (
-            <IconButton
-              label={t('保留到历史会话')}
-              disabled={streaming}
-              onClick={() => void promoteSession()}
-            >
-              <BookmarkPlus />
-            </IconButton>
-          )}
-          {sessionId && promoted && (
+          {sessionId && (
             <IconButton
               label={t('切到主对话')}
               disabled={streaming}
-              onClick={() => void handleOpenInMain()}
+              onClick={handleOpenInMain}
             >
               <ArrowUpRight />
             </IconButton>
           )}
           {(messages.length > 0 || anchor) && (
             <IconButton
-              label={t('清空侧边对话')}
+              label={t('开启新侧边追问')}
               onClick={clearSideChat}
             >
-              <RotateCcw />
+              <ArkComposeNewSvg />
             </IconButton>
           )}
           <IconButton label={t('关闭侧边追问')} onClick={closeSideChat}>
@@ -282,47 +278,52 @@ export const SideChatPane = memo(function SideChatPane() {
       {/* Referenced snippet card + context mode switch */}
       {anchor && (
         <div className="shrink-0 border-b-[0.5px] border-ink/10 bg-sunken/35 px-3.5 py-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-ink-secondary">
-                <Sparkles className="size-3 shrink-0 text-accent-600" aria-hidden />
-                <span>{t('引用片段')}</span>
-                {messages.length > 0 && (
-                  <span className="rounded-full bg-hover px-1.5 py-0.25 text-[10px] font-normal text-ink-muted">
-                    {contextMode === 'branch' ? t('继承完整上下文') : t('轻量片段')}
-                  </span>
-                )}
-              </div>
-              <p
-                className={cn(
-                  'whitespace-pre-wrap break-words text-[12px] leading-[1.45] text-ink-secondary',
-                  !anchorExpanded && 'line-clamp-3'
-                )}
-              >
-                {quoteLines}
-              </p>
+          <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-ink-secondary">
+            <Sparkles className="size-3 shrink-0 text-accent-600" aria-hidden />
+            <span className="shrink-0">{t('引用片段')}</span>
+            {messages.length > 0 && (
+              <span className="shrink-0 rounded-full bg-hover px-1.5 py-0.25 text-[10px] font-normal text-ink-muted">
+                {contextMode === 'branch' ? t('继承完整上下文') : t('轻量片段')}
+              </span>
+            )}
+            <div className="ml-auto flex shrink-0 items-center gap-1">
               {isLongQuote && (
                 <button
                   type="button"
+                  aria-expanded={anchorExpanded}
                   onClick={() => setAnchorExpanded((v) => !v)}
-                  className="mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium text-ink-muted hover:text-ink"
+                  className="inline-flex h-5 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink"
                 >
                   {anchorExpanded ? <ChevronUp className="size-3" aria-hidden /> : <ChevronDown className="size-3" aria-hidden />}
                   {anchorExpanded ? t('收起') : t('展开')}
                 </button>
               )}
+              {messages.length === 0 && !streaming && (
+                <button
+                  type="button"
+                  aria-label={t('移除引用')}
+                  title={t('移除引用')}
+                  onClick={clearAnchor}
+                  className="grid size-5 shrink-0 place-items-center rounded-md text-ink-muted hover:bg-hover hover:text-ink"
+                >
+                  <X className="size-3" aria-hidden />
+                </button>
+              )}
             </div>
-            {messages.length === 0 && !streaming && (
-              <button
-                type="button"
-                aria-label={t('移除引用')}
-                title={t('移除引用')}
-                onClick={clearAnchor}
-                className="grid size-5 shrink-0 place-items-center rounded-md text-ink-muted hover:bg-hover hover:text-ink"
-              >
-                <X className="size-3" aria-hidden />
-              </button>
+          </div>
+          <div
+            className={cn(
+              anchorExpanded && 'max-h-[38vh] overflow-y-auto overscroll-contain pr-1'
             )}
+          >
+            <p
+              className={cn(
+                'whitespace-pre-wrap break-words text-[12px] leading-[1.45] text-ink-secondary',
+                !anchorExpanded && 'line-clamp-3'
+              )}
+            >
+              {quoteLines}
+            </p>
           </div>
 
           {canSwitchContextMode && (
@@ -362,19 +363,17 @@ export const SideChatPane = memo(function SideChatPane() {
       {/* Message stream */}
       <div
         ref={scrollRef}
-        className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3.5 py-4"
+        className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-3.5 py-3.5"
       >
         {messages.length === 0 ? (
           <div className="my-auto flex flex-col items-center gap-3 px-2 py-6 text-center">
-            <div className="grid size-9 place-items-center rounded-full bg-sunken text-accent-600">
-              <MessageSquarePlus className="size-4" aria-hidden />
-            </div>
+            <ArkSideChatSvg className="size-6 text-ink-muted/70" aria-hidden />
             <div className="space-y-1">
               <p className="text-[13px] font-medium text-ink">
                 {anchor ? t('围绕选中内容随手追问') : t('开启一段轻量侧边追问')}
               </p>
               <p className="text-[12px] leading-4.5 text-ink-muted">
-                {t('不会污染主对话上下文，关闭后默认自动清理')}
+                {t('独立子对话，不打断主对话')}
               </p>
             </div>
             {anchor && (
@@ -397,10 +396,16 @@ export const SideChatPane = memo(function SideChatPane() {
             )}
           </div>
         ) : (
-          messages.map((msg) =>
+          messages.map((msg, idx) =>
             msg.role === 'user' ? (
               <div key={msg.id} className="flex justify-end">
-                <div className="max-w-[88%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm bg-composer px-3 py-2 text-[13px] leading-[1.55] text-ink ring-[0.5px] ring-ink/8">
+                <div
+                  className={cn(
+                    'chat-text max-w-[88%] min-w-9 whitespace-pre-wrap rounded-[18px] bg-bubble-user px-3 py-[7px] text-[14px] leading-[21px] font-normal [overflow-wrap:anywhere]',
+                    userBubbleStyle ? 'text-ink' : 'text-[var(--color-bubble-user-ink)]'
+                  )}
+                  style={userBubbleStyle}
+                >
                   {msg.text}
                 </div>
               </div>
@@ -409,17 +414,15 @@ export const SideChatPane = memo(function SideChatPane() {
                 key={msg.id}
                 message={msg}
                 botId={botId ?? ''}
+                isLatest={idx === messages.length - 1}
                 onInsertToMain={handleInsertToMain}
               />
             )
           )
         )}
 
-        {branching && (
-          <p role="status" className="inline-flex items-center gap-1.5 text-[12px] text-ink-secondary">
-            <Loader2 className="size-3.5 animate-spin" aria-hidden />
-            {t('正在继承主对话上下文…')}
-          </p>
+        {bot && waitingLabel && (
+          <TypingIndicator bot={bot} label={waitingLabel} startedAt={lastUserCreatedAt} />
         )}
       </div>
 
@@ -440,7 +443,7 @@ export const SideChatPane = memo(function SideChatPane() {
       )}
 
       {/* Compact Composer */}
-      <div className="shrink-0 border-t-[0.5px] border-ink/10 p-3">
+      <div className="shrink-0 px-3 pt-1.5 pb-3">
         {!canSend && (
           <p role="status" className="mb-2 text-[11.5px] text-ink-muted">
             {t('当前 Bot 未连接，恢复连接后即可发送侧边追问')}
@@ -464,8 +467,9 @@ export const SideChatPane = memo(function SideChatPane() {
               type="button"
               aria-label={t('停止侧边回复')}
               title={t('停止侧边回复')}
+              style={actionStyle}
               onClick={() => void stopStreaming()}
-              className="mb-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-ink text-main transition-opacity hover:opacity-90"
+              className="composer-action press-icon mb-0.5 grid size-7 shrink-0 place-items-center rounded-full"
             >
               <Square className="size-3 fill-current" aria-hidden />
             </button>
@@ -475,16 +479,13 @@ export const SideChatPane = memo(function SideChatPane() {
               aria-label={t('发送侧边追问')}
               title={t('发送侧边追问')}
               disabled={!canSend || !draft.trim()}
+              style={actionStyle}
               onClick={handleSubmit}
-              className="mb-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-ink text-main transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+              className="composer-action press-icon mb-0.5 grid size-7 shrink-0 place-items-center rounded-full"
             >
-              <ArrowUp className="size-3.5" aria-hidden />
+              <ArrowUp className="size-3.5" strokeWidth={2.25} aria-hidden />
             </button>
           )}
-        </div>
-        <div className="mt-1.5 flex items-center justify-between px-1 text-[11px] text-ink-muted">
-          <span>{promoted ? t('已保留到历史会话') : t('关闭后默认自动清理')}</span>
-          <span>{t('Enter 发送 · Shift+Enter 换行')}</span>
         </div>
       </div>
     </div>

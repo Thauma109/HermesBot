@@ -43,7 +43,6 @@ interface SideChatState {
   anchor?: SideChatAnchor
   contextMode: SideChatContextMode
   sessionId?: string
-  promoted: boolean
   messages: SideChatMessage[]
   streaming: boolean
   branching: boolean
@@ -62,7 +61,6 @@ interface SideChatState {
   setDraft: (draft: string) => void
   sendMessage: (rawText?: string) => Promise<boolean>
   stopStreaming: () => Promise<void>
-  promoteSession: () => Promise<string | undefined>
   resetForTests: () => void
 }
 
@@ -113,28 +111,15 @@ export function deriveSideChatTitle(messages: readonly SideChatMessage[], anchor
   return singleLine.length > 48 ? `${singleLine.slice(0, 47).trimEnd()}…` : singleLine
 }
 
-function bestEffortStop(accountId: string | null, requestId: string | undefined): void {
-  if (!accountId || !requestId) return
-  void getBridge()?.hermes?.rpc({
+function bestEffortStop(accountId: string | null, requestId: string | undefined): Promise<void> {
+  if (!accountId || !requestId) return Promise.resolve()
+  const rpc = getBridge()?.hermes?.rpc
+  if (!rpc) return Promise.resolve()
+  return rpc({
     accountId,
     op: 'sideChatStop',
     requestId
-  }).catch(() => undefined)
-}
-
-function bestEffortDeleteTempSession(
-  accountId: string | null,
-  sessionId: string | undefined,
-  promoted: boolean,
-  loginVersion: number
-): void {
-  if (!accountId || !sessionId || promoted) return
-  if (hermesLoginVersion(accountId) !== loginVersion) return
-  void getBridge()?.hermes?.rpc({
-    accountId,
-    op: 'deleteSession',
-    sessionId
-  }).catch(() => undefined)
+  }).then(() => undefined, () => undefined)
 }
 
 function sameAnchor(a: SideChatAnchor | undefined, b: SideChatAnchor | undefined): boolean {
@@ -214,7 +199,6 @@ export function ensureSideChatEventSubscription(): void {
         anchor: undefined,
         contextMode: 'snippet',
         sessionId: undefined,
-        promoted: false,
         messages: [],
         streaming: false,
         branching: false,
@@ -237,7 +221,6 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
   anchor: undefined,
   contextMode: 'snippet',
   sessionId: undefined,
-  promoted: false,
   messages: [],
   streaming: false,
   branching: false,
@@ -271,9 +254,8 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
       return
     }
 
-    // Replacing an existing side chat: stop any in-flight stream and clean up temp session.
-    bestEffortStop(current.accountId, current.activeRequestId)
-    bestEffortDeleteTempSession(current.accountId, current.sessionId, current.promoted, current.loginVersion)
+    // Replacing the pane with a new side chat: stop any in-flight stream, keeping previous sessions in history.
+    void bestEffortStop(current.accountId, current.activeRequestId)
 
     set({
       open: true,
@@ -284,7 +266,6 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
       anchor: options.anchor,
       contextMode: 'snippet',
       sessionId: undefined,
-      promoted: false,
       messages: [],
       streaming: false,
       branching: false,
@@ -299,8 +280,7 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
 
   closeSideChat() {
     const current = get()
-    bestEffortStop(current.accountId, current.activeRequestId)
-    bestEffortDeleteTempSession(current.accountId, current.sessionId, current.promoted, current.loginVersion)
+    void bestEffortStop(current.accountId, current.activeRequestId)
     set({
       open: false,
       botId: null,
@@ -310,7 +290,6 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
       anchor: undefined,
       contextMode: 'snippet',
       sessionId: undefined,
-      promoted: false,
       messages: [],
       streaming: false,
       branching: false,
@@ -324,14 +303,12 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
 
   clearSideChat() {
     const current = get()
-    bestEffortStop(current.accountId, current.activeRequestId)
-    bestEffortDeleteTempSession(current.accountId, current.sessionId, current.promoted, current.loginVersion)
+    void bestEffortStop(current.accountId, current.activeRequestId)
     set({
       generation: current.generation + 1,
       anchor: undefined,
       contextMode: 'snippet',
       sessionId: undefined,
-      promoted: false,
       messages: [],
       streaming: false,
       branching: false,
@@ -415,6 +392,8 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
       streaming: true
     }
 
+    const isActiveTurn = () => isCurrent() && get().activeRequestId === requestId
+
     const needsBranch = Boolean(
       isFirstTurn &&
       state.contextMode === 'branch' &&
@@ -434,21 +413,34 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
       notice: undefined
     })
 
+    const title = isFirstTurn ? `侧边追问 · ${deriveSideChatTitle([userMessage], state.anchor)}` : undefined
+
     let targetSessionId = state.sessionId
     if (needsBranch && state.anchor?.sourceSessionId) {
       try {
+        const throughMessageId =
+          state.anchor.storedRowId !== undefined && Number.isInteger(state.anchor.storedRowId) && state.anchor.storedRowId > 0
+            ? state.anchor.storedRowId
+            : undefined
         const branchRes = await bridge.rpc({
           accountId,
           op: 'branchStoredSession',
           parentSessionId: state.anchor.sourceSessionId,
-          ...(state.anchor.storedRowId !== undefined ? { throughMessageId: state.anchor.storedRowId } : {}),
-          title: '侧边追问'
+          idempotencyKey: createId('sc_branch'),
+          ...(throughMessageId !== undefined ? { throughMessageId } : {}),
+          title: title || '侧边追问'
         })
-        const branchedId = branchRes?.ok
-          ? (branchRes.data as { sessionId?: string } | undefined)?.sessionId
+        const branchData = branchRes?.ok
+          ? (branchRes.data as { storedSessionId?: string; sessionId?: string } | undefined)
           : undefined
-        if (!isCurrent()) {
-          if (branchedId) bestEffortDeleteTempSession(accountId, branchedId, false, loginVersion)
+        const branchedId =
+          (typeof branchData?.storedSessionId === 'string' && branchData.storedSessionId.trim()) ||
+          (typeof branchData?.sessionId === 'string' && branchData.sessionId.trim()) ||
+          undefined
+        if (!isActiveTurn()) {
+          if (branchedId && isCurrent() && !get().sessionId) {
+            set({ sessionId: branchedId })
+          }
           return false
         }
         if (!branchRes?.ok || !branchedId) {
@@ -467,7 +459,7 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
         targetSessionId = branchedId
         set({ sessionId: branchedId, branching: false })
       } catch (error) {
-        if (!isCurrent()) return false
+        if (!isActiveTurn()) return false
         set((cur) => ({
           messages: cur.messages.filter((m) => m.id !== userMsgId && m.id !== assistantMsgId),
           draft: cur.draft || text,
@@ -482,7 +474,6 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
     }
 
     const promptText = buildSideChatPrompt(text, state.anchor, state.contextMode, isFirstTurn)
-    const title = isFirstTurn ? `侧边追问 · ${deriveSideChatTitle([userMessage], state.anchor)}` : undefined
 
     try {
       const response = await bridge.rpc({
@@ -494,18 +485,26 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
         ...(title ? { title } : {})
       })
 
+      const createdId = response?.ok
+        ? (response.data as { sessionId?: string } | undefined)?.sessionId
+        : response?.sessionId
+
       if (!isCurrent()) {
-        const createdId = response?.ok
-          ? (response.data as { sessionId?: string } | undefined)?.sessionId
-          : response?.sessionId
+        return false
+      }
+
+      if (!isActiveTurn()) {
+        // Turn was stopped or superseded by a newer turn; adopt sessionId only if no newer turn took over.
         if (createdId && !targetSessionId) {
-          bestEffortDeleteTempSession(accountId, createdId, false, loginVersion)
+          const latest = get()
+          if (!latest.activeRequestId && !latest.sessionId) {
+            set({ sessionId: createdId })
+          }
         }
         return false
       }
 
       if (!response?.ok) {
-        const createdId = response?.sessionId
         const isAborted = response?.code === 'aborted'
         set((cur) => {
           const updatedMessages = cur.messages
@@ -551,17 +550,22 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
       })
       return true
     } catch (error) {
-      if (!isCurrent()) return false
-      set((cur) => ({
-        messages: cur.messages
+      if (!isActiveTurn()) return false
+      set((cur) => {
+        const updatedMessages = cur.messages
           .map((m) => (m.id === assistantMsgId ? { ...m, streaming: false } : m))
-          .filter((m) => !(m.id === assistantMsgId && !m.text.trim())),
-        streaming: false,
-        branching: false,
-        activeRequestId: undefined,
-        activeAssistantId: undefined,
-        error: error instanceof Error ? error.message : '侧边追问发送失败，请重试'
-      }))
+          .filter((m) => !(m.id === assistantMsgId && !m.text.trim() && !m.tools?.length))
+        const keepUser = updatedMessages.some((x) => x.id === assistantMsgId)
+        return {
+          messages: keepUser ? updatedMessages : updatedMessages.filter((m) => m.id !== userMsgId),
+          draft: !keepUser && !cur.draft ? text : cur.draft,
+          streaming: false,
+          branching: false,
+          activeRequestId: undefined,
+          activeAssistantId: undefined,
+          error: error instanceof Error ? error.message : '侧边追问发送失败，请重试'
+        }
+      })
       return false
     }
   },
@@ -570,7 +574,6 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
     const state = get()
     if (!state.streaming || !state.accountId || !state.activeRequestId) return
     const { accountId, activeRequestId, activeAssistantId } = state
-    bestEffortStop(accountId, activeRequestId)
     set((cur) => ({
       streaming: false,
       branching: false,
@@ -580,25 +583,7 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
         .map((m) => (m.id === activeAssistantId ? { ...m, streaming: false } : m))
         .filter((m) => !(m.id === activeAssistantId && !m.text.trim() && !m.tools?.length))
     }))
-  },
-
-  async promoteSession() {
-    const state = get()
-    if (!state.open || !state.accountId || !state.sessionId) return undefined
-    if (state.promoted) return state.sessionId
-    const { accountId, sessionId, loginVersion, messages, anchor } = state
-    set({ promoted: true, notice: '已保留到历史会话，关闭不会删除' })
-    const bridge = getBridge()?.hermes
-    if (bridge?.rpc && hermesLoginVersion(accountId) === loginVersion) {
-      const title = deriveSideChatTitle(messages, anchor)
-      void bridge.rpc({
-        accountId,
-        op: 'updateSession',
-        sessionId,
-        title
-      }).catch(() => undefined)
-    }
-    return sessionId
+    await bestEffortStop(accountId, activeRequestId)
   },
 
   resetForTests() {
@@ -614,7 +599,6 @@ export const useSideChatStore = create<SideChatState>((set, get) => ({
       anchor: undefined,
       contextMode: 'snippet',
       sessionId: undefined,
-      promoted: false,
       messages: [],
       streaming: false,
       branching: false,

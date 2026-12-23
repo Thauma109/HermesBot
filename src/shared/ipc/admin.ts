@@ -91,6 +91,10 @@ export interface HermesProfileView {
   color: string
   image?: string
   animated: boolean
+  /** Bot sidebar group / section name from gateway `ui_meta['hermes-bots']`. */
+  botGroup?: string
+  /** Optional display order of bot groups from gateway metadata. */
+  botGroupOrder?: string[]
 }
 
 export interface HermesSkillItem {
@@ -1174,6 +1178,7 @@ export interface HermesChannelQrApplyResult {
 
 export type HermesAdminRpcRequest =
   | { accountId: string; op: 'createProfileBot'; name: string }
+  | { accountId: string; op: 'setProfileBotGroup'; group: string | null }
   | { accountId: string; op: 'models' }
   | { accountId: string; op: 'profileSettings' }
   | { accountId: string; op: 'saveProfileSettings'; before: HermesSettingValues; changes: HermesSettingValues }

@@ -102,6 +102,7 @@ import {
   validateVoiceStreamStartRequest,
   validateSideChatSendRequest,
   validateSideChatStopRequest,
+  validateSetProfileBotGroupRequest,
   type HermesAuthStatus,
   type HermesClarifyView,
   type HermesConfigureRequest,
@@ -644,6 +645,8 @@ export function validateHermesRpcInput(
         return validateSideChatSendRequest
       case 'sideChatStop':
         return validateSideChatStopRequest
+      case 'setProfileBotGroup':
+        return validateSetProfileBotGroupRequest
       default:
         return undefined
     }
@@ -734,6 +737,8 @@ async function runHermesRpc(
         throw new DashboardError('切换会话模型与思考深度需要连接 Hermes Dashboard', 501)
       case 'createProfileBot':
         throw new DashboardError('新建 Bot 需要连接 Hermes Dashboard', 501)
+      case 'setProfileBotGroup':
+        throw new DashboardError('同步 Bot 分组需要连接 Hermes Dashboard', 501)
       case 'getSidebarSessions':
       case 'getSessionTimeline':
       case 'getSessionMessagesAround':
@@ -973,7 +978,16 @@ async function runHermesRpc(
     }
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
-      return { ok: false, status: 0, code: 'aborted', message: error.message }
+      const abortSessionId = typeof (error as Error & { sessionId?: unknown }).sessionId === 'string'
+        ? (error as Error & { sessionId?: string }).sessionId
+        : undefined
+      return {
+        ok: false,
+        status: 0,
+        code: 'aborted',
+        message: error.message,
+        ...(abortSessionId ? { sessionId: abortSessionId } : {})
+      }
     }
     if (error instanceof DashboardError) {
       const sanitized = sanitizeErrorDetail(error.message)

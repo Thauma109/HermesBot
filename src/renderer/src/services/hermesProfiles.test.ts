@@ -3,6 +3,7 @@ import type { HermesTurnEvent } from '@adapters/hermes/events'
 import type { HermesAuthStatus, HermesProfileView } from '@shared/ipc'
 import { composerDrafts, composerScope } from '@/components/chat/composerDrafts'
 import { useBotStore } from '@/store/botStore'
+import { resetBotGroupSyncForTests } from './hermesBotGroups'
 import { refreshDashboardProfiles, subscribeHermesAccountSnapshots, subscribeHermesProfileSync, syncHermesProfiles } from './hermesProfiles'
 
 function deferred<T>() {
@@ -29,6 +30,7 @@ function bridge(initial = [defaultAccount, sibling]) {
   const hermes = {
     listAccounts: vi.fn(async () => accounts),
     syncProfiles: vi.fn<(id: string, all: boolean) => Promise<HermesProfileView[]>>(),
+    rpc: vi.fn(async () => ({ ok: true, data: {} })),
     clearAuth: vi.fn(async (accountId: string) => {
       accounts = accounts.filter(row => row.accountId !== accountId)
       listeners.forEach(fn => fn({ type: 'login', accountId, signedIn: false }))
@@ -44,8 +46,12 @@ function bridge(initial = [defaultAccount, sibling]) {
     emit: (event: HermesTurnEvent) => listeners.forEach(fn => fn(event)) }
 }
 
-beforeEach(() => useBotStore.setState({ bots: [], accounts: {}, messages: {}, selectedBotId: null, connectAccount: vi.fn() }))
+beforeEach(() => {
+  resetBotGroupSyncForTests()
+  useBotStore.setState({ bots: [], accounts: {}, messages: {}, selectedBotId: null, connectAccount: vi.fn() })
+})
 afterEach(() => {
+  resetBotGroupSyncForTests()
   useBotStore.setState(originalStore)
   vi.unstubAllGlobals()
 })
@@ -531,4 +537,76 @@ it('invalidates wildcard login even when affectedAccountIds is also populated', 
   releaseSync([profile(defaultAccount)])
 
   await expect(syncing).rejects.toThrow('Hermes 连接已更改')
+})
+
+it('syncs bot groups bidirectionally between gateway profiles and sidebar sections', async () => {
+  const ipc = bridge([defaultAccount, sibling])
+  ipc.rpc.mockResolvedValue({ ok: true, data: { profile: 'sibling', group: '开发', desktopRevision: 6 } })
+
+  // 1. Gateway -> Client: creates group from gateway botGroup and places bot in it
+  ipc.syncProfiles.mockResolvedValueOnce([
+    { ...profile(defaultAccount), botGroupOrder: ['考研', '开发'] },
+    { ...profile(sibling), botGroup: '考研', appearanceRevisions: { head: 1, desktop: 2 } }
+  ])
+  await syncHermesProfiles(defaultAccount.accountId)
+
+  let state = useBotStore.getState()
+  const studyGroup = state.groups.find((g) => g.name === '考研')
+  expect(studyGroup).toBeDefined()
+  const siblingBot = state.bots.find((b) => b.activeAccountId === sibling.accountId)!
+  expect(siblingBot.groupId).toBe(studyGroup!.id)
+  expect(siblingBot.hermesFace?.botGroup).toBe('考研')
+
+  // 2. Client -> Gateway: moving bot to another custom group writes setProfileBotGroup
+  const devGroupId = state.addGroup('开发')
+  useBotStore.getState().moveBotToGroup(siblingBot.id, devGroupId)
+  await vi.waitFor(() => {
+    expect(ipc.rpc).toHaveBeenCalledWith({
+      accountId: sibling.accountId,
+      op: 'setProfileBotGroup',
+      group: '开发'
+    })
+  })
+
+  // 3. Client -> Gateway: renaming group updates gateway for member bots
+  ipc.rpc.mockClear()
+  useBotStore.getState().renameGroup(devGroupId, '工程')
+  await vi.waitFor(() => {
+    expect(ipc.rpc).toHaveBeenCalledWith({
+      accountId: sibling.accountId,
+      op: 'setProfileBotGroup',
+      group: '工程'
+    })
+  })
+
+  // 4. Client -> Gateway: moving bot back to default group sends null
+  ipc.rpc.mockClear()
+  const defaultGroup = useBotStore.getState().groups.find((g) => g.id === 'g-work')!
+  useBotStore.getState().moveBotToGroup(siblingBot.id, defaultGroup.id)
+  await vi.waitFor(() => {
+    expect(ipc.rpc).toHaveBeenCalledWith({
+      accountId: sibling.accountId,
+      op: 'setProfileBotGroup',
+      group: null
+    })
+  })
+
+  // 5. Gateway -> Client: ungrouping on gateway moves bot back to default group
+  resetBotGroupSyncForTests()
+  ipc.syncProfiles.mockResolvedValueOnce([
+    profile(defaultAccount),
+    { ...profile(sibling), botGroup: '新分组', appearanceRevisions: { head: 1, desktop: 8 } }
+  ])
+  await syncHermesProfiles(defaultAccount.accountId)
+  state = useBotStore.getState()
+  const newGroup = state.groups.find((g) => g.name === '新分组')
+  expect(newGroup).toBeDefined()
+  expect(state.bots.find((b) => b.id === siblingBot.id)?.groupId).toBe(newGroup!.id)
+
+  ipc.syncProfiles.mockResolvedValueOnce([
+    profile(defaultAccount),
+    { ...profile(sibling), appearanceRevisions: { head: 1, desktop: 9 } }
+  ])
+  await syncHermesProfiles(defaultAccount.accountId)
+  expect(useBotStore.getState().bots.find((b) => b.id === siblingBot.id)?.groupId).toBe(defaultGroup.id)
 })

@@ -290,4 +290,80 @@ describe('hermesSideChat isolated runner', () => {
     expect(result.text).toBe('API reply')
     expect(deltas).toEqual(['API reply'])
   })
+
+  it('fails immediately on gateway error events and fails closed on canonical approval/clarify events', async () => {
+    const socket = createFakeSocket()
+    mockOpenFreshSendSocket.mockResolvedValue(socket)
+
+    const sendPromise = sendSideChatMessage(
+      {
+        accountId: 'acc-1',
+        op: 'sideChatSend',
+        requestId: 'sc-req-err',
+        text: 'Trigger error'
+      },
+      () => undefined
+    )
+
+    await vi.waitFor(() => {
+      expect(socket.calls.some((c) => c.method === 'prompt.submit')).toBe(true)
+    })
+
+    // Canonical approval and clarify events must fail closed immediately instead of hanging.
+    socket.emitFrame({
+      method: 'event',
+      params: {
+        type: 'approval.request',
+        session_id: 'rt-side-1',
+        admission_id: 'adm-1',
+        payload: { prompt_id: 'ap-1', execution_generation: 3, choices: ['allow_once', 'deny'] }
+      }
+    })
+    socket.emitFrame({
+      method: 'event',
+      params: {
+        type: 'clarify.request',
+        session_id: 'rt-side-1',
+        admission_id: 'adm-1',
+        payload: { prompt_id: 'cl-1', execution_generation: 3 }
+      }
+    })
+
+    expect(socket.calls).toContainEqual({
+      method: 'approval.respond',
+      params: {
+        profile: 'default',
+        session_id: 'rt-side-1',
+        execution_generation: 3,
+        prompt_id: 'ap-1',
+        choice: 'deny'
+      }
+    })
+    expect(socket.calls).toContainEqual({
+      method: 'clarify.respond',
+      params: {
+        profile: 'default',
+        session_id: 'rt-side-1',
+        execution_generation: 3,
+        prompt_id: 'cl-1',
+        answer: ''
+      }
+    })
+
+    // Gateway error event must reject promptly with the created storedSessionId attached.
+    socket.emitFrame({
+      method: 'event',
+      params: {
+        type: 'error',
+        session_id: 'rt-side-1',
+        admission_id: 'adm-1',
+        payload: { code: 'provider_error', message: 'Upstream quota exceeded' }
+      }
+    })
+
+    await expect(sendPromise).rejects.toMatchObject({
+      code: 'provider_error',
+      sessionId: 'stored-side-1'
+    })
+  })
 })

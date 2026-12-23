@@ -44,7 +44,7 @@ export interface Bot {
   emoji: string
   /** Optional photo (data URL); replaces the animated bot character. */
   hermesRuntime?: Pick<HermesProfileView, 'model' | 'provider'>
-  hermesFace?: Pick<HermesProfileView, 'profile' | 'group' | 'shape' | 'color' | 'animated' | 'head' | 'title' | 'appearanceRevisions'> & Partial<Pick<HermesProfileView, 'accountId'>>
+  hermesFace?: Pick<HermesProfileView, 'profile' | 'group' | 'shape' | 'color' | 'animated' | 'head' | 'title' | 'appearanceRevisions' | 'botGroup'> & Partial<Pick<HermesProfileView, 'accountId'>>
   /** Last complete gateway directory omitted this Profile. Keep its local data. */
   hermesProfileMissing?: true
   avatar?: string

@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { useBotStore } from '@/store/botStore'
 import { useSideChatStore } from '@/store/sideChatStore'
+import { isPaneDocumentTarget } from '@/components/chat/nestedDocumentTarget'
 import { runtimePlatform } from './bridge'
 
 const isMac = runtimePlatform === 'darwin' || (runtimePlatform === 'web' && /Mac/.test(globalThis.navigator?.platform ?? ''))
@@ -125,7 +126,7 @@ export function useGlobalShortcuts(): void {
         if (!activeBot?.activeAccountId) return
         event.preventDefault()
         const side = useSideChatStore.getState()
-        if (side.open && side.botId === activeBot.id) {
+        if (side.open && side.botId === activeBot.id && !isPaneDocumentTarget(store.activeDocument)) {
           side.closeSideChat()
         } else {
           if (store.activeDocument) store.setActiveDocument(null)

@@ -9,7 +9,10 @@ import { cn } from '@/lib/cn'
 import { hermesConversationScope, usePrefsStore } from '@/store/prefsStore'
 import { botMatches, isVisibleHermesBot, sidebarLeader } from '@/lib/selectors'
 import { focusChatComposer, shortcutLabel } from '@/lib/shortcuts'
+import { useSafeSideChatOpen, useSideChatStore } from '@/store/sideChatStore'
 import { useBotStore } from '@/store/botStore'
+import { ArkSideChatSvg } from '@/components/ui/ArkGlyphs'
+import { isPaneDocumentTarget } from '@/components/chat/nestedDocumentTarget'
 import { useHermesGroupChats } from '@/store/hermesGroupChats'
 import { useT } from '@/lib/i18n'
 import { searchLoadedMessages } from './searchLoadedMessages'
@@ -118,6 +121,9 @@ export function PaletteBody({ onClose, connections }: { onClose: (composerBotId?
   const bots = useMemo(() => allBots.filter(bot => isVisibleHermesBot(bot, accounts)), [allBots, accounts])
   const sources = useMemo(() => sidebarSources(bots, accounts, connections, t('连接')), [bots, accounts, connections, t])
   const messages = useBotStore((s) => s.messages)
+  const selectedBotId = useBotStore((s) => s.selectedBotId)
+  const selectedGroupChat = useBotStore((s) => s.selectedGroupChat)
+  const sideChatOpen = useSafeSideChatOpen(selectedBotId ?? undefined)
   const infoOpen = useBotStore((s) => s.infoPanelOpen)
   const selectBot = useBotStore((s) => s.selectBot)
   const selectGroupChat = useBotStore((s) => s.selectGroupChat)
@@ -258,6 +264,10 @@ export function PaletteBody({ onClose, connections }: { onClose: (composerBotId?
       if (hits.length) out.push([t('Messages'), hits])
     }
 
+    const activeBotForSideChat = selectedGroupChat
+      ? undefined
+      : bots.find((b) => b.id === selectedBotId && !b.hermesProfileMissing && b.activeAccountId)
+    const sideOpenForBot = Boolean(activeBotForSideChat && sideChatOpen)
     const commands: Row[] = [
       {
         key: 'cmd:new',
@@ -269,6 +279,30 @@ export function PaletteBody({ onClose, connections }: { onClose: (composerBotId?
         ),
         run: () => setAddBotOpen(true)
       },
+      ...(activeBotForSideChat?.activeAccountId ? [{
+        key: 'cmd:side-chat',
+        title: sideOpenForBot ? t('关闭侧边追问') : t('侧边追问'),
+        hint: shortcutLabel('L'),
+        lead: (
+          <CommandIcon>
+            <ArkSideChatSvg active={sideOpenForBot} />
+          </CommandIcon>
+        ),
+        run: () => {
+          const store = useBotStore.getState()
+          const side = useSideChatStore.getState()
+          if (side.open && side.botId === activeBotForSideChat.id && !isPaneDocumentTarget(store.activeDocument)) {
+            side.closeSideChat()
+          } else {
+            if (store.activeDocument) store.setActiveDocument(null)
+            side.openSideChat({
+              botId: activeBotForSideChat.id,
+              accountId: activeBotForSideChat.activeAccountId,
+              preserveIfSameBot: true
+            })
+          }
+        }
+      }] : []),
       {
         key: 'cmd:details',
         title: infoOpen ? t('Hide details') : t('Show details'),
@@ -278,12 +312,19 @@ export function PaletteBody({ onClose, connections }: { onClose: (composerBotId?
             <PanelRight />
           </CommandIcon>
         ),
-        run: toggleInfoPanel
+        run: () => {
+          if (useSideChatStore.getState().open) {
+            useSideChatStore.getState().closeSideChat()
+            if (!useBotStore.getState().infoPanelOpen) toggleInfoPanel()
+            return
+          }
+          toggleInfoPanel()
+        }
       }
     ].filter((row) => !wanted || row.title.toLowerCase().includes(wanted))
     if (commands.length) out.push([t('Commands'), commands])
     return { sections: out, messageTotal }
-  }, [t, bots, groups, accounts, sources, hidden, messages, wanted, searchingMessages, infoOpen, selectBot, selectGroupChat, setAddBotOpen, toggleInfoPanel, groupDirectories, connections])
+  }, [t, bots, groups, accounts, sources, hidden, messages, wanted, searchingMessages, infoOpen, selectedBotId, selectedGroupChat, sideChatOpen, selectBot, selectGroupChat, setAddBotOpen, toggleInfoPanel, groupDirectories, connections])
 
   const rows = sections.flatMap(([, items]) => items)
   const lastIndex = Math.max(rows.length - 1, 0)

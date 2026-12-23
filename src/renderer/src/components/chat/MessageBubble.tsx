@@ -4,7 +4,7 @@ import { chatQuoteSnippet } from './chatQuoteSnippet'
 import { useClipboardFeedback } from '@/hooks/useClipboardFeedback'
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { AlertCircle, Check, ChevronDown, ChevronUp, Clock3, Copy, CornerDownRight, Ellipsis, EyeOff, GitBranch, Loader2, Maximize2, MessageSquarePlus, Pencil, RotateCw, Square, Undo2, Volume2 } from 'lucide-react'
+import { AlertCircle, Check, ChevronDown, ChevronUp, Clock3, Copy, CornerDownRight, Ellipsis, EyeOff, GitBranch, Loader2, Maximize2, Pencil, RotateCw, Square, Undo2, Volume2 } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { formatClock } from '@/lib/format'
 import { canSendFromAccount } from '@/lib/selectors'
@@ -18,7 +18,7 @@ import { ConfigRetry } from './ConfigRetry'
 import { dashboardTextError, hermesReplayText } from '@/store/hermesMessageText'
 import { ATTACHMENTS_LOST_TEXT, deliveryForDisplay, hasLostAttachments, HERMES_STEER_UNCONFIRMED_TEXT, isNonRetryableHermesNotice, SEND_STILL_PENDING_TEXT } from '@/store/delivery'
 import type { Bot, ChatMessage } from '@/types'
-import { ArkExportDocSvg } from '@/components/ui/ArkGlyphs'
+import { ArkExportDocSvg, ArkSideChatSvg } from '@/components/ui/ArkGlyphs'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/Menu'
 import { chatSearchOffsets } from './hermesChatPresentation'
 import { longMessagePreview } from './longMessagePreview'
@@ -663,7 +663,7 @@ export const MessageBubble = memo(function MessageBubble({
         )}
         {hermes && message.text.trim() && !botProfileMissing && (
           <MenuItem onSelect={openInSideChat}>
-            <MessageSquarePlus aria-hidden />{t('在侧边追问')}
+            <ArkSideChatSvg aria-hidden />{t('在侧边追问')}
           </MenuItem>
         )}
         {canSpeak && (
