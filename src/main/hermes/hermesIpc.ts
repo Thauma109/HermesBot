@@ -100,6 +100,8 @@ import {
   validateVoiceChunkPayload,
   validateVoiceStreamControlRequest,
   validateVoiceStreamStartRequest,
+  validateSideChatSendRequest,
+  validateSideChatStopRequest,
   type HermesAuthStatus,
   type HermesClarifyView,
   type HermesConfigureRequest,
@@ -122,6 +124,7 @@ import { syncDashboardProfiles, checkDashboardDirect, clearDashboardState, dashb
 import { DashboardTurnError } from './hermesDashboardSend'
 import { dispatchVoiceChunk, expiredAuthOwners, resetIdleDashboardTransports, setDashboardAuthExpiredListener, setDashboardVoiceTranscriptListener } from './hermesDashboardCore'
 import { setDashboardGroupsChangedListener, setDashboardSessionsChangedListener } from './hermesDashboardSessionChanges'
+import { cancelSideChatRunsForAccount, sendSideChatMessage, stopSideChatRun } from './hermesSideChat'
 import type { HermesTurnEvent } from '../../adapters/hermes/events'
 import * as accountProxy from '../accountProxy'
 import { isAllowedRendererOrigin } from '../rendererOrigin'
@@ -209,9 +212,11 @@ function broadcast(payload: HermesTurnEvent): boolean {
 
 const gatewayDeletionEffects = {
   stop(owner: string, accounts: string[]) {
+    cancelSideChatRunsForAccount(owner, owner)
     clearDashboardState(owner, owner, true)
     for (const accountId of accounts) {
       cancelAllHermesRuns(accountId)
+      cancelSideChatRunsForAccount(accountId, owner)
       clearDashboardState(accountId, owner, true)
     }
   },
@@ -635,6 +640,10 @@ export function validateHermesRpcInput(
         return validateApplyChannelQrOnboardingRequest
       case 'cancelChannelQrOnboarding':
         return validateCancelChannelQrOnboardingRequest
+      case 'sideChatSend':
+        return validateSideChatSendRequest
+      case 'sideChatStop':
+        return validateSideChatStopRequest
       default:
         return undefined
     }
@@ -669,6 +678,24 @@ async function runHermesRpc(
       if (typeof req.enabled !== 'boolean') throw new DashboardError('桌面通知设置无效')
       notificationsEnabled = req.enabled
       return { ok: true, data: { enabled: notificationsEnabled } }
+    }
+    if (req.op === 'sideChatStop') {
+      return { ok: true, data: await stopSideChatRun(req.accountId, req.requestId) }
+    }
+    if (req.op === 'sideChatSend') {
+      const result = await sendSideChatMessage(req, (delta) => {
+        broadcast({
+          type: 'sideChatStream',
+          accountId: req.accountId,
+          requestId: req.requestId,
+          sessionId: delta.sessionId,
+          messageId: delta.messageId,
+          text: delta.text,
+          done: delta.done,
+          ...(delta.tools?.length ? { tools: delta.tools } : {})
+        })
+      })
+      return { ok: true, data: result }
     }
     const dashboard = getHermesAccountMetadata(req.accountId)?.authMode === 'dashboard'
     if (dashboard && req.op !== 'sendMessage' && req.op !== 'setModel') {

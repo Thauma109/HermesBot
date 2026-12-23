@@ -4,7 +4,7 @@ import { chatQuoteSnippet } from './chatQuoteSnippet'
 import { useClipboardFeedback } from '@/hooks/useClipboardFeedback'
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { AlertCircle, Check, ChevronDown, ChevronUp, Clock3, Copy, CornerDownRight, Ellipsis, EyeOff, GitBranch, Loader2, Maximize2, Pencil, RotateCw, Square, Undo2, Volume2 } from 'lucide-react'
+import { AlertCircle, Check, ChevronDown, ChevronUp, Clock3, Copy, CornerDownRight, Ellipsis, EyeOff, GitBranch, Loader2, Maximize2, MessageSquarePlus, Pencil, RotateCw, Square, Undo2, Volume2 } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { formatClock } from '@/lib/format'
 import { canSendFromAccount } from '@/lib/selectors'
@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
+import { useSideChatStore } from '@/store/sideChatStore'
 import { hermesLoginVersion, onHermesLoginChange } from '@/store/hermesLogin'
 import { ConfigRetry } from './ConfigRetry'
 import { dashboardTextError, hermesReplayText } from '@/store/hermesMessageText'
@@ -532,6 +533,25 @@ export const MessageBubble = memo(function MessageBubble({
       })
   }
 
+  const openInSideChat = () => {
+    if (!message.text.trim()) return
+    const botState = useBotStore.getState()
+    if (botState.activeDocument) botState.setActiveDocument(null)
+    useSideChatStore.getState().openSideChat({
+      botId: message.botId,
+      accountId: message.accountId,
+      anchor: {
+        messageId: message.id,
+        storedRowId: throughMessageId,
+        quote: message.text.trim(),
+        messageText: message.text,
+        role: message.role,
+        sourceSessionId: botActiveSessionId && !botActiveSessionId.startsWith('draft_') ? botActiveSessionId : undefined,
+        canBranch: Boolean(canBranchSession && throughMessageId !== undefined)
+      }
+    })
+  }
+
   const quoting = useRef(false)
   const quoteReplyMessage = () => {
     quoting.current = true
@@ -641,6 +661,11 @@ export const MessageBubble = memo(function MessageBubble({
             <CornerDownRight aria-hidden />{t('引用回复')}
           </MenuItem>
         )}
+        {hermes && message.text.trim() && !botProfileMissing && (
+          <MenuItem onSelect={openInSideChat}>
+            <MessageSquarePlus aria-hidden />{t('在侧边追问')}
+          </MenuItem>
+        )}
         {canSpeak && (
           <MenuItem onSelect={() => onToggleSpeech?.(message)}>
             {speech?.phase === 'loading' ? <Loader2 className="animate-spin" aria-hidden /> :
@@ -695,6 +720,10 @@ export const MessageBubble = memo(function MessageBubble({
 
   return (
     <div
+      data-side-chat-bubble=""
+      data-message-id={message.id}
+      data-message-role={message.role}
+      data-stored-row-id={throughMessageId !== undefined ? String(throughMessageId) : undefined}
       className={cn('relative flex flex-col', mine ? 'items-end' : 'items-start')}
       onContextMenu={hermes && hasMenuActions ? event => {
         if (editingMode !== null) return

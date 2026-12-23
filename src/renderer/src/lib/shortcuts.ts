@@ -3,6 +3,7 @@ import { readSidebarBotActivitySnapshot } from '@/lib/sidebarBotActivity'
 import { useEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { useBotStore } from '@/store/botStore'
+import { useSideChatStore } from '@/store/sideChatStore'
 import { runtimePlatform } from './bridge'
 
 const isMac = runtimePlatform === 'darwin' || (runtimePlatform === 'web' && /Mac/.test(globalThis.navigator?.platform ?? ''))
@@ -112,7 +113,28 @@ export function useGlobalShortcuts(): void {
         window.dispatchEvent(new Event('hermes-bot:open-create-menu'))
       } else if (plainMod && key === 'i') {
         event.preventDefault()
-        store.toggleInfoPanel()
+        if (useSideChatStore.getState().open) {
+          useSideChatStore.getState().closeSideChat()
+          if (!store.infoPanelOpen) store.toggleInfoPanel()
+        } else {
+          store.toggleInfoPanel()
+        }
+      } else if (plainMod && key === 'l') {
+        if (store.selectedGroupChat) return
+        const activeBot = store.bots.find((b) => b.id === store.selectedBotId && !b.hermesProfileMissing && b.activeAccountId)
+        if (!activeBot?.activeAccountId) return
+        event.preventDefault()
+        const side = useSideChatStore.getState()
+        if (side.open && side.botId === activeBot.id) {
+          side.closeSideChat()
+        } else {
+          if (store.activeDocument) store.setActiveDocument(null)
+          side.openSideChat({
+            botId: activeBot.id,
+            accountId: activeBot.activeAccountId,
+            preserveIfSameBot: true
+          })
+        }
       } else if (plainMod && /^[1-9]$/.test(event.key)) {
         const ordered = sidebarBotOrder(store, readSidebarBotActivitySnapshot(store))
         const bot = ordered[Number(event.key) - 1]
@@ -137,9 +159,9 @@ export function useGlobalShortcuts(): void {
     // Controls inside dialogs and menus own their focus.
     const keepChatFocus = (event: MouseEvent) => {
       if (event.button !== 0 || event.defaultPrevented || !(event.target instanceof Element)) return
-      if (event.target.closest('[data-clarify-card], [data-inline-message-editor], [data-edit-queued-message]')) return
+      if (event.target.closest('[data-clarify-card], [data-inline-message-editor], [data-edit-queued-message], [data-selection-side-chat]')) return
       const control = event.target.closest('button, summary, [role="button"], [role="tab"]')
-      if (!control || event.target.closest('input, textarea, select, [contenteditable="true"], aside, nav, [role="tablist"], [data-reading-pane]') ||
+      if (!control || event.target.closest('input, textarea, select, [contenteditable="true"], aside, nav, [role="tablist"], [data-reading-pane], [data-side-chat-pane]') ||
           document.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
       const composer = document.querySelector<HTMLTextAreaElement>('textarea[data-chat-composer]:enabled')
       if (!composer || !composer.getClientRects().length) return

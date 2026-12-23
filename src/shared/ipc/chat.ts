@@ -822,3 +822,17 @@ export type HermesChatRpcRequest =
       localWaitMs?: number
       attachments?: Array<{ name: string; mimeType: string; dataBase64: string }>
     }
+  | {
+      accountId: string
+      op: 'sideChatSend'
+      requestId: string
+      sessionId?: string
+      text: string
+      title?: string
+      model?: string
+    }
+  | {
+      accountId: string
+      op: 'sideChatStop'
+      requestId: string
+    }
