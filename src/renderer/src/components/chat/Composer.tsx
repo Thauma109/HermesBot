@@ -149,20 +149,20 @@ export function Composer({ bot, viewKey, account, typing = false, sending = fals
   const prepared = useRef<{ accountId: string; at: number } | undefined>(undefined)
 
   useEffect(() => {
-    if (!canPrepare || slashDraft || (!focused && !hasContent)) return
+    if (typeof document === 'undefined' || !canPrepare || slashDraft) return
     const accountId = bot.activeAccountId
     const prepare = () => {
       if (document.hidden) return
       const at = Date.now()
       const prior = prepared.current
-      if (!prior || prior.accountId !== accountId || at - prior.at >= 10_000) {
+      if (!prior || prior.accountId !== accountId || at - prior.at >= 60_000) {
         prepared.current = { accountId, at }
         void getBridge()?.hermes?.rpc({ accountId, op: 'prepareSend' }).catch(() => undefined)
       }
     }
     prepare()
-    // Cover a pause to read a draft, without keeping an idle window connected indefinitely.
-    const timers = [15_000, 30_000, 45_000].map(ms => setTimeout(prepare, ms))
+    // Keep one warm connection ready across a short reading/drafting pause without polling aggressively.
+    const timers = [90_000].map(ms => setTimeout(prepare, ms))
     const visible = () => { if (!document.hidden) prepare() }
     document.addEventListener('visibilitychange', visible)
     return () => {

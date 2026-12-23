@@ -16,12 +16,13 @@ type HttpOptions = Pick<RequestInit, 'method' | 'redirect' | 'cache' | 'signal'>
   body?: string | UndiciFormData
 }
 type Http = (url: string, options?: HttpOptions) => Promise<Response>
-// The default four-second idle timeout expires before the next chat poll.
+// Align HTTP keep-alive below common reverse-proxy idle timeouts (e.g. Nginx 600s)
+// so idle pauses do not force cold TCP/TLS handshakes every 30 seconds.
 let dashboardConnections: Agent | undefined
 function getDashboardDispatcher(): Agent {
   return (dashboardConnections ??= new Agent({
-    keepAliveTimeout: 30_000,
-    keepAliveMaxTimeout: 30_000,
+    keepAliveTimeout: 300_000,
+    keepAliveMaxTimeout: 300_000,
     connect: { rejectUnauthorized: true }
   }))
 }
@@ -171,9 +172,9 @@ function dashboardTransportError(error: unknown): { code?: string; message: stri
   return { code, message: '无法连接 Hermes Dashboard；请检查地址、TLS 和网络' }
 }
 
-const RETRYABLE_SOCKET_ERRORS = new Set(['UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE'])
+const RETRYABLE_SOCKET_ERRORS = new Set(['UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT'])
 
-async function request(base: string, path: string, init: HttpOptions, fetcher: Http, timeoutMs = 15_000): Promise<Response> {
+async function request(base: string, path: string, init: HttpOptions, fetcher: Http, timeoutMs = 25_000): Promise<Response> {
   if (init.signal?.aborted) {
     throw new DashboardError('已取消发送', 0, 'aborted')
   }
@@ -448,6 +449,14 @@ export async function dashboardGetJson(
 export const FILE_CONNECT_TIMEOUT_MS = 30_000
 export const FILE_IDLE_TIMEOUT_MS = 30_000
 export const FILE_MAX_DURATION_MS = 15 * 60 * 1000
+export const UPLOAD_BASE_TIMEOUT_MS = 90_000
+export const UPLOAD_MIN_BYTES_PER_SECOND = 64 * 1024
+
+export function dashboardUploadTimeoutMs(decodedBytes: number): number {
+  if (!Number.isFinite(decodedBytes) || decodedBytes <= 0) return UPLOAD_BASE_TIMEOUT_MS
+  const estimatedMs = 60_000 + Math.ceil(decodedBytes / UPLOAD_MIN_BYTES_PER_SECOND) * 1_000
+  return Math.min(FILE_MAX_DURATION_MS, Math.max(UPLOAD_BASE_TIMEOUT_MS, estimatedMs))
+}
 
 async function requestFileStream(
   base: string,
@@ -769,9 +778,11 @@ export async function uploadDashboardChatImage(
   dataUrl: string,
   filename?: string,
   signal?: AbortSignal,
-  fetcher: Http = dashboardFetch
+  fetcher: Http = dashboardFetch,
+  timeoutMs?: number
 ): Promise<JsonRecord> {
   const query = profile ? `?profile=${encodeURIComponent(profile)}` : ''
+  const estimatedDecodedBytes = Math.ceil((dataUrl.length * 3) / 4)
   const res = await request(
     normalizeDashboardUrl(base),
     `/api/chat/image-upload${query}`,
@@ -780,7 +791,7 @@ export async function uploadDashboardChatImage(
       ...(signal ? { signal } : {})
     },
     fetcher,
-    90_000
+    timeoutMs ?? dashboardUploadTimeoutMs(estimatedDecodedBytes)
   )
   return parseUploadJson(res)
 }
@@ -793,7 +804,8 @@ export async function uploadDashboardChatFile(
   filename: string,
   mimeType: string,
   signal?: AbortSignal,
-  fetcher: Http = dashboardFetch
+  fetcher: Http = dashboardFetch,
+  timeoutMs?: number
 ): Promise<JsonRecord> {
   const query = profile ? `?profile=${encodeURIComponent(profile)}` : ''
   const form = new UndiciFormData()
@@ -809,7 +821,7 @@ export async function uploadDashboardChatFile(
       ...(signal ? { signal } : {})
     },
     fetcher,
-    90_000
+    timeoutMs ?? dashboardUploadTimeoutMs(buffer.byteLength)
   )
   return parseUploadJson(res)
 }
@@ -852,7 +864,7 @@ function openDashboardRawWebSocket(
   return new WebSocket(url, {
     followRedirects: false,
     rejectUnauthorized: true,
-    handshakeTimeout: 15_000,
+    handshakeTimeout: 30_000,
     maxPayload: options.maxPayload ?? 24 * 1024 * 1024,
     ...(options.headers ? { headers: options.headers } : {})
   })
@@ -1006,16 +1018,21 @@ export class DashboardSocket {
     const rawSocket = (ws as unknown as { _socket?: { setKeepAlive?: (enable: boolean, initialDelay?: number) => void } })._socket
     rawSocket?.setKeepAlive?.(true, 15_000)
     if (typeof ws.ping !== 'function') return
+    let missedPongs = 0
     const clearPong = () => {
       if (this.pongTimer) {
         clearTimeout(this.pongTimer)
         this.pongTimer = undefined
       }
     }
-    const onAlive = () => clearPong()
+    const onAlive = () => {
+      missedPongs = 0
+      clearPong()
+    }
     ws.on('pong', onAlive)
     ws.on('message', onAlive)
     this.cleanupHeartbeat = () => {
+      missedPongs = 0
       clearPong()
       if (this.pingTimer) {
         clearInterval(this.pingTimer)
@@ -1027,9 +1044,21 @@ export class DashboardSocket {
     this.pingTimer = setInterval(() => {
       if (!this.isOpen || typeof ws.ping !== 'function') return
       if (this.pongTimer) return
+      // Large outbound frames (e.g. multi-megabyte WS attachment uploads over slow links)
+      // can legitimately keep the socket write buffer busy past a single ping window.
+      if (this.bufferedAmount > 0) {
+        missedPongs = 0
+        return
+      }
       this.pongTimer = setTimeout(() => {
         this.pongTimer = undefined
-        if (!this.ended) this.close()
+        if (this.ended) return
+        if (this.bufferedAmount > 0) {
+          missedPongs = 0
+          return
+        }
+        missedPongs += 1
+        if (missedPongs >= 2) this.close()
       }, 10_000)
       this.pongTimer.unref?.()
       try { ws.ping() } catch { this.close() }
@@ -1038,10 +1067,11 @@ export class DashboardSocket {
   }
   probeLiveness(timeoutMs = 4_000): void {
     if (!this.isOpen || typeof this.ws.ping !== 'function') return
+    if (this.bufferedAmount > 0) return
     if (this.pongTimer) clearTimeout(this.pongTimer)
     this.pongTimer = setTimeout(() => {
       this.pongTimer = undefined
-      if (!this.ended) this.close()
+      if (!this.ended && this.bufferedAmount === 0) this.close()
     }, timeoutMs)
     this.pongTimer.unref?.()
     try { this.ws.ping() } catch { this.close() }
@@ -1117,6 +1147,7 @@ export class DashboardSocket {
     return () => this.closeListeners.delete(listener)
   }
   get isOpen() { return !this.ended && this.ws.readyState === WebSocket.OPEN }
+  get bufferedAmount() { return this.ended ? 0 : (this.ws.bufferedAmount ?? 0) }
   reply(id: string | number, result?: JsonRecord) {
     if (!this.ended && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ jsonrpc: '2.0', id,

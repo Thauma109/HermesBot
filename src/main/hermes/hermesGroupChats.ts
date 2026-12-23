@@ -20,7 +20,7 @@ import type {
   HermesGroupChatUploadResult,
   HermesRpcRequest
 } from '@shared/ipc'
-import { DashboardError, DashboardSocket, type JsonRecord } from './hermesDashboard'
+import { DashboardError, DashboardSocket, dashboardUploadTimeoutMs, type JsonRecord } from './hermesDashboard'
 import { arr, count, obj, options, readWithCurrentDashboardLogin, str } from './hermesDashboardCore'
 import { classicGroupChats } from './hermesClassicGroups'
 import { boundDashboardNames } from './hermesStore'
@@ -806,6 +806,7 @@ export function uploadGroupChatAttachment(
     throw new DashboardError('群聊附件超过 15 MB 大小上限', 413, 'attachment_too_large')
   }
 
+  const uploadTimeoutMs = bytes > 512 * 1024 ? dashboardUploadTimeoutMs(bytes) : 60_000
   return withBoundGroupSocket(id, profile, async link => {
     const res = await link.call('groups.attachment.upload', {
       profile,
@@ -815,7 +816,7 @@ export function uploadGroupChatAttachment(
       name,
       mime,
       data_base64: clean
-    }, 60_000, MAX_GROUP_ATTACHMENT_WS_FRAME_BYTES)
+    }, uploadTimeoutMs, MAX_GROUP_ATTACHMENT_WS_FRAME_BYTES)
     const attachmentId = str(res.attachment_id).trim()
     if (!attachmentId) throw new DashboardError('网关未返回有效的群聊附件 ID', 502)
     const size = count(res.size)
@@ -846,7 +847,7 @@ export function downloadGroupChatAttachment(
       room_id: roomId,
       event_id: eventId,
       attachment_id: attachmentId
-    }, 60_000)
+    }, dashboardUploadTimeoutMs(MAX_GROUP_ATTACHMENT_BYTES))
     const rawData = str(res.data_base64)
     const clean = cleanBase64(rawData)
     const bytes = decodedBase64Bytes(clean)
