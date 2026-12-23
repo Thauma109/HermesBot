@@ -12,12 +12,13 @@ import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
+import { useSideChatStore } from '@/store/sideChatStore'
 import { hermesLoginVersion, onHermesLoginChange } from '@/store/hermesLogin'
 import { ConfigRetry } from './ConfigRetry'
 import { dashboardTextError, hermesReplayText } from '@/store/hermesMessageText'
 import { ATTACHMENTS_LOST_TEXT, deliveryForDisplay, hasLostAttachments, HERMES_STEER_UNCONFIRMED_TEXT, isNonRetryableHermesNotice, SEND_STILL_PENDING_TEXT } from '@/store/delivery'
 import type { Bot, ChatMessage } from '@/types'
-import { ArkExportDocSvg } from '@/components/ui/ArkGlyphs'
+import { ArkExportDocSvg, ArkSideChatSvg } from '@/components/ui/ArkGlyphs'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/Menu'
 import { chatSearchOffsets } from './hermesChatPresentation'
 import { longMessagePreview } from './longMessagePreview'
@@ -532,6 +533,25 @@ export const MessageBubble = memo(function MessageBubble({
       })
   }
 
+  const openInSideChat = () => {
+    if (!message.text.trim()) return
+    const botState = useBotStore.getState()
+    if (botState.activeDocument) botState.setActiveDocument(null)
+    useSideChatStore.getState().openSideChat({
+      botId: message.botId,
+      accountId: message.accountId,
+      anchor: {
+        messageId: message.id,
+        storedRowId: throughMessageId,
+        quote: message.text.trim(),
+        messageText: message.text,
+        role: message.role,
+        sourceSessionId: botActiveSessionId && !botActiveSessionId.startsWith('draft_') ? botActiveSessionId : undefined,
+        canBranch: Boolean(canBranchSession && throughMessageId !== undefined)
+      }
+    })
+  }
+
   const quoting = useRef(false)
   const quoteReplyMessage = () => {
     quoting.current = true
@@ -641,6 +661,11 @@ export const MessageBubble = memo(function MessageBubble({
             <CornerDownRight aria-hidden />{t('引用回复')}
           </MenuItem>
         )}
+        {hermes && message.text.trim() && !botProfileMissing && (
+          <MenuItem onSelect={openInSideChat}>
+            <ArkSideChatSvg aria-hidden />{t('在侧边追问')}
+          </MenuItem>
+        )}
         {canSpeak && (
           <MenuItem onSelect={() => onToggleSpeech?.(message)}>
             {speech?.phase === 'loading' ? <Loader2 className="animate-spin" aria-hidden /> :
@@ -695,6 +720,10 @@ export const MessageBubble = memo(function MessageBubble({
 
   return (
     <div
+      data-side-chat-bubble=""
+      data-message-id={message.id}
+      data-message-role={message.role}
+      data-stored-row-id={throughMessageId !== undefined ? String(throughMessageId) : undefined}
       className={cn('relative flex flex-col', mine ? 'items-end' : 'items-start')}
       onContextMenu={hermes && hasMenuActions ? event => {
         if (editingMode !== null) return

@@ -136,6 +136,47 @@ export function ArkDrawerToggleSvg({
 }
 
 /**
+ * Side Chat Split-Pane Thread Mark
+ */
+export function ArkSideChatSvg({ className, active, ...props }: ArkGlyphProps) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden
+      className={cn('size-4 shrink-0', className)}
+      {...props}
+    >
+      <rect
+        x="2.8"
+        y="3.6"
+        width="14.4"
+        height="12.8"
+        rx="3.4"
+        stroke="currentColor"
+        strokeWidth="1.45"
+      />
+      <path
+        d="M10.2 3.8V16.2"
+        stroke="currentColor"
+        strokeWidth="1.35"
+      />
+      <path
+        d="M10.8 4.4H14C15.4 4.4 16.4 5.4 16.4 6.8V13.2C16.4 14.6 15.4 15.6 14 15.6H10.8V4.4Z"
+        fill="currentColor"
+        fillOpacity={active ? 0.22 : 0.08}
+      />
+      <path
+        d="M12.3 8.1H14.9M12.3 11.1H14.1"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+/**
  * Export / Share Sheet Mark
  */
 export function ArkExportDocSvg({ className, ...props }: ArkGlyphProps) {

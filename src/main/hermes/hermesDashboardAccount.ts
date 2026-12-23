@@ -1,6 +1,6 @@
 import { hasStructuredTranscriptAttachment } from './hermesTranscriptMapper'
 import { hasHermesStudyFileReference, hermesAssistantFilePath, hermesGatewayChatFilePath, hermesGatewayImagePath, isHermesImageData } from '@shared/hermesChatImages'
-import { createDashboardProfileBot, readDashboardProfiles } from './hermesProfiles'
+import { createDashboardProfileBot, readDashboardProfiles, setDashboardProfileGroup } from './hermesProfiles'
 import { randomUUID } from 'node:crypto'
 import { rename, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
@@ -157,6 +157,8 @@ export async function dashboardRpc(req: Exclude<HermesRpcRequest, { op: 'sendMes
       const result = await usingSocket(id, link => createDashboardProfileBot(link, req.name))
       return { ...result, group: credentialOwner(id) }
     }
+    case 'setProfileBotGroup':
+      return usingSocket(id, link => setDashboardProfileGroup(link, account(id).dashboardProfile || 'default', req.group))
     case 'profileSettings': return readProfileSettings(id)
     case 'saveProfileSettings': return saveProfileSettings(id, req.before, req.changes)
     case 'auxiliaryModels': return readAuxiliaryModels(id)

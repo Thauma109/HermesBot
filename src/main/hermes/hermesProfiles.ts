@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { HermesFaceRevisions, HermesProfileView, HermesShapeHead } from '@shared/ipc'
-import { DashboardError, obj as object, str, type DashboardSocket, type JsonRecord } from './hermesDashboard'
+import { arr, DashboardError, obj as object, str, type DashboardSocket, type JsonRecord } from './hermesDashboard'
 
 const shapes = ['circle', 'squircle', 'pill', 'triangle', 'hexagon', 'cloud', 'drop']
 const text = (value: unknown): string => str(value).trim()
@@ -39,6 +39,117 @@ function shapeHead(value: unknown, desktop: JsonRecord): HermesShapeHead | undef
 
 const dispatchNamespace = 'dispatch-head'
 const desktopNamespace = 'hermes-bots'
+const hqSessionsNamespace = 'hermes-hq-sync.sessions'
+const MAX_BOT_GROUP_NAME_LENGTH = 64
+
+function sectionIdForName(name: string): string {
+  return 'sec-' + createHash('sha256').update(name.trim().toLowerCase()).digest('hex').slice(0, 12)
+}
+
+function profileBotGroup(meta: JsonRecord): string | undefined {
+  const sectionId = text(meta.sectionId)
+  if (sectionId && sectionId !== 'hermes-hq-pinned') {
+    const sectionName = text(meta.sectionName)
+    if (sectionName && sectionName !== 'Pinned') {
+      return sectionName.slice(0, MAX_BOT_GROUP_NAME_LENGTH)
+    }
+  } else if (!sectionId) {
+    const sectionName = text(meta.sectionName)
+    if (sectionName && sectionName !== 'Pinned') {
+      return sectionName.slice(0, MAX_BOT_GROUP_NAME_LENGTH)
+    }
+  }
+  // If pinned in Hermes HQ, inspect pinnedFrom so the bot stays organized in its underlying section.
+  const pinnedFrom = meta.pinnedFrom
+  if (typeof pinnedFrom === 'string') {
+    const name = text(pinnedFrom)
+    if (name && name !== 'Pinned') return name.slice(0, MAX_BOT_GROUP_NAME_LENGTH)
+  } else if (pinnedFrom && typeof pinnedFrom === 'object' && !Array.isArray(pinnedFrom)) {
+    const pf = object(pinnedFrom)
+    const name = text(pf.sectionName || pf.name)
+    if (name && name !== 'Pinned') return name.slice(0, MAX_BOT_GROUP_NAME_LENGTH)
+  }
+  return undefined
+}
+
+function readBotGroupOrder(rows: ReadonlyMap<string, JsonRecord>): string[] | undefined {
+  const owner = rows.get('default')
+  if (!owner) return undefined
+  const sessionsSync = object(object(owner.ui_meta)[hqSessionsNamespace])
+  const order = arr(object(sessionsSync.data).botGroupOrder)
+    .map(item => text(item).slice(0, MAX_BOT_GROUP_NAME_LENGTH))
+    .filter(Boolean)
+  if (!order.length) return undefined
+  return [...new Set(order)]
+}
+
+export async function setDashboardProfileGroup(
+  link: Pick<DashboardSocket, 'call'>,
+  profileName: string,
+  group: string | null
+): Promise<{ profile: string; group: string | null; desktopRevision?: number }> {
+  const cleanGroup = group ? text(group).slice(0, MAX_BOT_GROUP_NAME_LENGTH) || null : null
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { profiles } = await link.call('profiles.list', { include_sessions: false })
+    if (!Array.isArray(profiles)) throw new DashboardError('网关没有返回 Profile 列表')
+    const allRows = profiles.map(object)
+    const target = allRows.find(row => text(row.name) === profileName)
+    if (!target) throw new DashboardError('网关上未找到该 Bot Profile', 404)
+
+    // Reuse an existing sectionId if another profile already uses the same sectionName.
+    let targetSectionId: string | null = null
+    if (cleanGroup) {
+      const lower = cleanGroup.toLowerCase()
+      for (const row of allRows) {
+        const meta = object(object(row.ui_meta)[desktopNamespace])
+        const existingId = text(meta.sectionId)
+        const existingName = text(meta.sectionName)
+        if (existingId && existingId !== 'hermes-hq-pinned' && existingName.toLowerCase() === lower) {
+          targetSectionId = existingId
+          break
+        }
+      }
+      targetSectionId ??= sectionIdForName(cleanGroup)
+    }
+
+    const existingMeta = object(object(target.ui_meta)[desktopNamespace])
+    const expectedRevision = Number(object(target.ui_meta_revisions)[desktopNamespace]) || 0
+    const isHqPinned = existingMeta.pinned === true || text(existingMeta.sectionId) === 'hermes-hq-pinned'
+    // Never touch `group` / `groups`: Hermes HQ uses those for Group Chats, whereas
+    // sidebar Bot sections are stored in `sectionId` / `sectionName` (and `pinnedFrom` when pinned).
+    const nextMeta: JsonRecord = isHqPinned
+      ? {
+          ...existingMeta,
+          pinnedFrom: cleanGroup ? { sectionId: targetSectionId, sectionName: cleanGroup } : null
+        }
+      : {
+          ...existingMeta,
+          sectionId: targetSectionId,
+          sectionName: cleanGroup
+        }
+    try {
+      const result = await link.call('profiles.configure', {
+        name: profileName,
+        ui_meta: { [desktopNamespace]: nextMeta },
+        ui_meta_expected_revisions: { [desktopNamespace]: expectedRevision }
+      })
+      const appliedRevisions = object(result?.ui_meta_revisions)
+      const nextRev = Number(appliedRevisions[desktopNamespace])
+      return {
+        profile: profileName,
+        group: cleanGroup,
+        desktopRevision: Number.isFinite(nextRev) && nextRev > 0 ? nextRev : expectedRevision + 1
+      }
+    } catch (error) {
+      const isConflict =
+        error instanceof DashboardError &&
+        (error.status === 409 || error.code === 'revision_conflict' || /revision|conflict/i.test(error.message))
+      if (isConflict && attempt === 0) continue
+      throw error
+    }
+  }
+  throw new DashboardError('同步 Bot 分组失败，请重试', 409)
+}
 
 export async function createDashboardProfileBot(link: Pick<DashboardSocket, 'call'>, name: unknown) {
   const title = text(name)
@@ -91,6 +202,7 @@ export async function readDashboardProfiles(link: Pick<DashboardSocket, 'call'>,
     if (rows.has(name)) throw new DashboardError('网关返回了重复的 Profile 名称')
     rows.set(name, row)
   }
+  const botGroupOrder = readBotGroupOrder(rows)
   const result: Omit<HermesProfileView, 'accountId' | 'group'>[] = []
   for (const [profile, row] of rows) {
     if (include && !include.has(profile)) continue
@@ -98,7 +210,20 @@ export async function readDashboardProfiles(link: Pick<DashboardSocket, 'call'>,
     const { title, shape, color, meta } = appearance(row, profile)
     const dispatch = ui[dispatchNamespace]
     const head = shapeHead(dispatch, meta)
-    result.push({ profile, appearanceRevisions: revisionsFor(row), model: text(row.model) || undefined, provider: text(row.provider) || undefined, title, color, shape, animated: true, head })
+    const botGroup = profileBotGroup(meta)
+    result.push({
+      profile,
+      appearanceRevisions: revisionsFor(row),
+      model: text(row.model) || undefined,
+      provider: text(row.provider) || undefined,
+      title,
+      color,
+      shape,
+      animated: true,
+      head,
+      ...(botGroup ? { botGroup } : {}),
+      ...(profile === 'default' && botGroupOrder ? { botGroupOrder } : {})
+    })
   }
   return result
 }

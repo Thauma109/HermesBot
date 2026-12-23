@@ -9,20 +9,20 @@ const thinkingPhrases = [
 ]
 const intervalMs = 7_000
 
-export function ThinkingPhrase({ botId, compressing = false }: { botId: string; compressing?: boolean }) {
+export function ThinkingPhrase({ botId, compressing = false, startedAt }: { botId: string; compressing?: boolean; startedAt?: number }) {
   const t = useT()
   if (compressing) {
     return <span>{t('正在压缩上下文')}<span className="[[data-bot-activity]_&]:hidden">{t('，完成后再追加')}</span></span>
   }
-  return <RotatingThought botId={botId} />
+  return <RotatingThought botId={botId} startedAt={startedAt} />
 }
 
-function RotatingThought({ botId }: { botId: string }) {
+function RotatingThought({ botId, startedAt }: { botId: string; startedAt?: number }) {
   const t = useT()
   const promptCreatedAt = useBotStore(state => selectBotLastMessageMeta(state, botId).lastUserCreatedAt)
   const [mountedAt] = useState(Date.now)
   const [now, setNow] = useState(Date.now)
-  const start = promptCreatedAt ?? mountedAt
+  const start = startedAt ?? promptCreatedAt ?? mountedAt
 
   useEffect(() => {
     let timeout: ReturnType<typeof setTimeout>

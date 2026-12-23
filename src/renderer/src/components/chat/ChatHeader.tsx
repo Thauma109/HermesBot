@@ -2,7 +2,7 @@ import { Ellipsis, FolderOpen, Loader2, MessagesSquare, Pin, PinOff, RefreshCw }
 import { memo, useEffect, useRef, useState } from 'react'
 import { ThinkingPhrase } from './ThinkingPhrase'
 import { PaneHeader } from '@/components/layout/PaneHeader'
-import { ArkComposeNewSvg, ArkDrawerToggleSvg, ArkExportDocSvg } from '@/components/ui/ArkGlyphs'
+import { ArkComposeNewSvg, ArkDrawerToggleSvg, ArkExportDocSvg, ArkSideChatSvg } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import type { OpenShareEventDetail } from './ShareConversationDialog'
@@ -22,6 +22,7 @@ import { hermesLoginVersion } from '@/store/hermesLogin'
 import { useHermesSessionActivity } from '@/store/hermesSessionActivity'
 import { useHermesSessionDetails } from '@/store/hermesSessionDetails'
 import { hermesModelTargetKey } from '@/store/prefsStore'
+import { useSafeSideChatOpen, useSideChatStore } from '@/store/sideChatStore'
 import type { Bot } from '@/types'
 import { useT } from '@/lib/i18n'
 import { HERMES_COMPACTING_LABEL } from './hermesChatPresentation'
@@ -30,8 +31,26 @@ import { isPaneDocumentTarget } from './nestedDocumentTarget'
 export const ChatHeader = memo(function ChatHeader({ bot }: { bot: Bot }) {
   const t = useT()
   const hasMessages = useBotStore((s) => selectBotLastMessageMeta(s, bot.id).count > 0)
-  const infoOpen = useBotStore((s) => s.infoPanelOpen && !isPaneDocumentTarget(s.activeDocument))
+  const sideChatOpen = useSafeSideChatOpen(bot.id)
+  const hasPaneDoc = useBotStore((s) => isPaneDocumentTarget(s.activeDocument))
+  const sideChatVisible = sideChatOpen && !hasPaneDoc
+  const infoOpen = useBotStore((s) => s.infoPanelOpen && !isPaneDocumentTarget(s.activeDocument) && !sideChatOpen)
   const toggleInfoPanel = useBotStore((s) => s.toggleInfoPanel)
+  const toggleSideChat = () => {
+    const side = useSideChatStore.getState()
+    const store = useBotStore.getState()
+    if (side.open && side.botId === bot.id && !isPaneDocumentTarget(store.activeDocument)) {
+      side.closeSideChat()
+      return
+    }
+    if (!bot.activeAccountId) return
+    if (store.activeDocument) store.setActiveDocument(null)
+    side.openSideChat({
+      botId: bot.id,
+      accountId: bot.activeAccountId,
+      preserveIfSameBot: true
+    })
+  }
   const pinned = useBotStore(state => sidebarLeader(state.bots, state.accounts)?.id === bot.id)
   const togglePinBot = useBotStore((s) => s.togglePinBot)
   const startNewHermesSession = useBotStore((s) => s.startNewHermesSession)
@@ -234,11 +253,21 @@ export const ChatHeader = memo(function ChatHeader({ bot }: { bot: Bot }) {
             aria-label={currentCwd ? t('当前工作目录：{cwd}', { cwd: currentCwd }) : t('切换当前会话工作目录')}
             title={currentCwd ? t('当前工作目录：{cwd}', { cwd: currentCwd }) : t('切换当前会话工作目录')}
             onClick={openWorkspaceDialog}
-            className="no-drag inline-flex h-7 max-w-[148px] items-center gap-1 rounded-full bg-composer/80 px-2 text-[11.5px] text-ink-secondary ring-[0.5px] ring-ink/10 transition-colors hover:bg-composer-hover hover:text-ink"
+            className="no-drag inline-flex h-7 max-w-[148px] min-w-0 shrink items-center gap-1 rounded-full bg-composer/80 px-2 text-[11.5px] text-ink-secondary ring-[0.5px] ring-ink/10 transition-colors hover:bg-composer-hover hover:text-ink"
           >
             <FolderOpen className="size-3.5 shrink-0" aria-hidden />
-            <span className="hidden truncate font-mono sm:inline">{shortCwd || t('工作目录')}</span>
+            <span className="hidden truncate font-mono @[520px]:inline">{shortCwd || t('工作目录')}</span>
           </button>
+        )}
+        {!missing && bot.activeAccountId && (
+          <IconButton
+            label={sideChatVisible ? t('关闭侧边追问') : t('侧边追问')}
+            shortcut={shortcutLabel('L')}
+            active={sideChatVisible}
+            onClick={toggleSideChat}
+          >
+            <ArkSideChatSvg active={sideChatVisible} />
+          </IconButton>
         )}
         {hasMessages && (
           <IconButton
@@ -263,6 +292,11 @@ export const ChatHeader = memo(function ChatHeader({ bot }: { bot: Bot }) {
             <MenuItem disabled={Boolean(creationReason)} hint={creationReason} onSelect={() => void startNewHermesSession(bot)}>
               <ArkComposeNewSvg /> {t('New conversation')}
             </MenuItem>
+            {bot.activeAccountId && (
+              <MenuItem onSelect={toggleSideChat} hint={shortcutLabel('L')}>
+                <ArkSideChatSvg active={sideChatVisible} aria-hidden /> {sideChatVisible ? t('关闭侧边追问') : t('侧边追问')}
+              </MenuItem>
+            )}
             {bot.hermesFace && bot.activeSessionId && (
               <MenuItem disabled={creationBlocked || !canCreateSession} onSelect={() => void openMainHermesChat(bot.id)}>
                 <MessagesSquare aria-hidden /> {t('返回主对话')}
@@ -300,7 +334,17 @@ export const ChatHeader = memo(function ChatHeader({ bot }: { bot: Bot }) {
               {pinned ? <PinOff /> : <Pin />} {pinned ? t('Unpin from sidebar') : t('Pin to sidebar')}
             </MenuItem>
             <MenuSeparator />
-            <MenuItem onSelect={toggleInfoPanel} hint={shortcutLabel('I')}>
+            <MenuItem
+              onSelect={() => {
+                if (useSideChatStore.getState().open) {
+                  useSideChatStore.getState().closeSideChat()
+                  if (!useBotStore.getState().infoPanelOpen) toggleInfoPanel()
+                  return
+                }
+                toggleInfoPanel()
+              }}
+              hint={shortcutLabel('I')}
+            >
               <ArkDrawerToggleSvg active={infoOpen} /> {infoOpen ? t('Hide details') : t('Show details')}
             </MenuItem>
           </MenuContent>

@@ -17,6 +17,7 @@ import {
 import { getHermesBubbleStyle } from '@/components/settings/HermesBubblePreferences'
 import { RelayRoundCard } from './RelayRoundCard'
 import { MessageBubble } from './MessageBubble'
+import { SelectionSideChatPopover } from './SelectionSideChatPopover'
 import { ChatDownloadMessage, ChatDownloadsProvider } from './chatDownloads'
 import { HERMES_COMPACTING_LABEL, chatSearchOffsets, hermesActivityLabel, isHermesChatMessage, latestHermesTurn } from './hermesChatPresentation'
 import { hermesRewindRow, isHermesRegenerationReply } from '@/store/hermesRewind'
@@ -1143,6 +1144,16 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
         </ol>
         <div aria-hidden="true" className="h-px [overflow-anchor:auto]" />
       </div>
+      {bot.platformId === 'hermes' && !bot.hermesProfileMissing && bot.activeAccountId && (
+        <SelectionSideChatPopover
+          containerRef={scrollRef}
+          botId={bot.id}
+          accountId={bot.activeAccountId}
+          activeSessionId={bot.activeSessionId}
+          canBranch={hasHermesFace}
+          messages={isAroundMode && aroundView ? aroundView.messages : messages}
+        />
+      )}
       <HermesTimelineRail
         bot={bot}
         localEntries={localTimelineEntries}

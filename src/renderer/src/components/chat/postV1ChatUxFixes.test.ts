@@ -951,7 +951,7 @@ describe('Post-v1 Chat & Panel UX / A11y / PC / U632 fixes', () => {
       expect(wsBtn.props['aria-label']).toContain('工作目录')
       const wsLabelSpan = collectElements(wsBtn).find(el => el.type === 'span')!
       expect(wsLabelSpan.props.className).toContain('hidden')
-      expect(wsLabelSpan.props.className).toContain('sm:inline')
+      expect(wsLabelSpan.props.className).toContain('@[520px]:inline')
 
       // Open dialog & type a path
       wsBtn.props.onClick()

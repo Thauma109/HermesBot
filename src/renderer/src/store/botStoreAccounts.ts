@@ -5,6 +5,7 @@ import { clearAccountDrafts, clearAllDrafts, clearBotDrafts } from '@/components
 import { createSeed } from '@/data/seed'
 import { localizeText, t } from '@/lib/i18n'
 import { apiAddressChange, changingApiAddress, isVisibleHermesBot, preserveSidebarLeader, sidebarBotOrder, sidebarLeader } from '@/lib/selectors'
+import { gatewayGroupNameForSidebarGroup, syncBotGroupToGateway } from '@/services/hermesBotGroups'
 import type { Bot, BotAccount } from '@/types'
 import { materializeAccounts, nameOrPlatformDefault, uniqueGroupName } from './botNaming'
 import type { BotStoreRuntime } from './botStoreRuntime'
@@ -134,6 +135,37 @@ export function createBotStoreAccountsSlice(
     cancelHermesSendsForAccount
   } = rt
 
+  const applySyncedDesktopRevision = (accountId: string, desktopRevision: number) => {
+    set((state) => {
+      let changed = false
+      const bots = state.bots.map((bot) => {
+        if (bot.platformId !== 'hermes' || !bot.hermesFace || bot.activeAccountId !== accountId) return bot
+        const prevRev = bot.hermesFace.appearanceRevisions
+        if (prevRev && prevRev.desktop >= desktopRevision) return bot
+        changed = true
+        return {
+          ...bot,
+          hermesFace: {
+            ...bot.hermesFace,
+            appearanceRevisions: { head: prevRev?.head ?? 0, desktop: desktopRevision }
+          }
+        }
+      })
+      return changed ? { bots } : state
+    })
+  }
+
+  const withOptimisticBotGroup = (bot: Bot, groupName: string | null): Bot => {
+    if (bot.platformId !== 'hermes' || !bot.hermesFace) return bot
+    const nextBotGroup = groupName ?? undefined
+    if (bot.hermesFace.botGroup === nextBotGroup) return bot
+    const { botGroup: _prev, ...restFace } = bot.hermesFace
+    return {
+      ...bot,
+      hermesFace: nextBotGroup ? { ...restFace, botGroup: nextBotGroup } : restFace
+    }
+  }
+
   return {
     toggleGroup: (groupId) =>
       set((state) => ({
@@ -152,33 +184,79 @@ export function createBotStoreAccountsSlice(
     renameGroup: (groupId, name) => {
       const next = name.trim()
       if (!next) return
+      const before = get()
+      const existing = before.groups.find((g) => g.id === groupId)
+      if (!existing || existing.name === next) return
+      const updatedGroup = { ...existing, name: next }
+      const gatewayGroupName = gatewayGroupNameForSidebarGroup(updatedGroup)
+      const affectedBots = before.bots.filter(
+        (b) => b.groupId === groupId && b.platformId === 'hermes' && Boolean(b.hermesFace) && !b.hermesProfileMissing
+      )
       set((state) => ({
-        groups: state.groups.map((g) => (g.id === groupId ? { ...g, name: next } : g))
+        groups: state.groups.map((g) => (g.id === groupId ? { ...g, name: next } : g)),
+        bots: affectedBots.length
+          ? state.bots.map((b) => (b.groupId === groupId ? withOptimisticBotGroup(b, gatewayGroupName) : b))
+          : state.bots
       }))
+      for (const bot of affectedBots) {
+        syncBotGroupToGateway(bot, gatewayGroupName, applySyncedDesktopRevision)
+      }
     },
 
-    removeGroup: (groupId) =>
+    removeGroup: (groupId) => {
+      const before = get()
+      if (before.groups.length <= 1) return
+      if (!before.groups.some((g) => g.id === groupId)) return
+      const fallback = before.groups.find((g) => g.id !== groupId)
+      if (!fallback) return
+      const gatewayGroupName = gatewayGroupNameForSidebarGroup(fallback)
+      const affectedBots = before.bots.filter(
+        (b) => b.groupId === groupId && b.platformId === 'hermes' && Boolean(b.hermesFace) && !b.hermesProfileMissing
+      )
       set((state) => {
         if (state.groups.length <= 1) return state
         if (!state.groups.some((g) => g.id === groupId)) return state
-        const fallback = state.groups.find((g) => g.id !== groupId)
-        if (!fallback) return state
+        const targetFallback = state.groups.find((g) => g.id !== groupId)
+        if (!targetFallback) return state
         const { [groupId]: _collapsed, ...collapsedGroups } = state.collapsedGroups
+        const nextGatewayName = gatewayGroupNameForSidebarGroup(targetFallback)
         return {
           groups: state.groups.filter((g) => g.id !== groupId),
-          bots: state.bots.map((b) => (b.groupId === groupId ? { ...b, groupId: fallback.id } : b)),
+          bots: state.bots.map((b) => (
+            b.groupId === groupId
+              ? withOptimisticBotGroup({ ...b, groupId: targetFallback.id }, nextGatewayName)
+              : b
+          )),
           collapsedGroups
         }
-      }),
+      })
+      for (const bot of affectedBots) {
+        syncBotGroupToGateway(bot, gatewayGroupName, applySyncedDesktopRevision)
+      }
+    },
 
-    moveBotToGroup: (botId, groupId) =>
+    moveBotToGroup: (botId, groupId) => {
+      const before = get()
+      const targetGroup = before.groups.find((g) => g.id === groupId)
+      const bot = before.bots.find((b) => b.id === botId)
+      if (!targetGroup || !bot) return
+      const gatewayGroupName = gatewayGroupNameForSidebarGroup(targetGroup)
+      const groupChanged = bot.groupId !== groupId || (bot.hermesFace?.botGroup ?? null) !== gatewayGroupName
       set((state) => {
         if (!state.groups.some((g) => g.id === groupId)) return state
         return {
-          bots: state.bots.map((b) => (b.id === botId ? { ...b, groupId } : b)),
+          bots: state.bots.map((b) => (
+            b.id === botId
+              ? withOptimisticBotGroup({ ...b, groupId }, gatewayGroupName)
+              : b
+          )),
           collapsedGroups: { ...state.collapsedGroups, [groupId]: false }
         }
-      }),
+      })
+      if (groupChanged) {
+        syncBotGroupToGateway(bot, gatewayGroupName, applySyncedDesktopRevision)
+      }
+    },
 
     togglePinBot: (botId) =>
       set(state => {
@@ -190,13 +268,22 @@ export function createBotStoreAccountsSlice(
         }) }
       }),
 
-    reorderBot: (botId, groupId, beforeId) =>
+    reorderBot: (botId, groupId, beforeId) => {
+      if (botId === beforeId) return
+      const before = get()
+      const bot = before.bots.find((b) => b.id === botId)
+      const targetGroup = before.groups.find((g) => g.id === groupId)
+      if (!bot || !targetGroup) return
+      const gatewayGroupName = gatewayGroupNameForSidebarGroup(targetGroup)
+      const groupChanged = bot.groupId !== groupId
       set((state) => {
         if (botId === beforeId) return state
-        const bot = state.bots.find((b) => b.id === botId)
-        if (!bot || !state.groups.some((g) => g.id === groupId)) return state
+        const currentBot = state.bots.find((b) => b.id === botId)
+        if (!currentBot || !state.groups.some((g) => g.id === groupId)) return state
         const rest = state.bots.filter((b) => b.id !== botId)
-        const moved = { ...bot, groupId }
+        const moved = groupChanged
+          ? withOptimisticBotGroup({ ...currentBot, groupId }, gatewayGroupName)
+          : { ...currentBot, groupId }
         let at = beforeId ? rest.findIndex((b) => b.id === beforeId) : -1
         if (at < 0) {
           const lastInGroup = rest.map((b) => b.groupId).lastIndexOf(groupId)
@@ -207,7 +294,11 @@ export function createBotStoreAccountsSlice(
         return state.collapsedGroups[groupId]
           ? { bots, collapsedGroups: { ...state.collapsedGroups, [groupId]: false } }
           : { bots }
-      }),
+      })
+      if (groupChanged) {
+        syncBotGroupToGateway(bot, gatewayGroupName, applySyncedDesktopRevision)
+      }
+    },
 
     addBots: (inputs) => {
       if (inputs.length === 0) return []

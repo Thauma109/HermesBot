@@ -98,7 +98,7 @@ export class HermesAdapter implements PlatformAdapter {
   }
 
   private handleMainEvent(event: HermesTurnEvent): void {
-    if (event.type === 'systemResume' || event.type === 'authExpired') return
+    if (event.type === 'systemResume' || event.type === 'authExpired' || event.type === 'sideChatStream') return
     const send = this.activeSends.get(event.accountId)
     if (event.requestId && send?.requestId !== event.requestId) return
     if (event.type === 'accepted') {
