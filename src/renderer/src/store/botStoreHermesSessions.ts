@@ -361,6 +361,29 @@ export function createBotStoreHermesSessionsSlice(
   }
   const branchInFlight = new Map<string, { signature: string; promise: Promise<HermesBranchStoredResult | null> }>()
   const returnToMainTargets = new Map<string, { accountId: string; loginVersion: number; sessionId: string }>()
+  const returningToMainBots = new Set<string>()
+  const rememberReturnToMainTarget = (bot: Bot, nextSessionId?: string) => {
+    if (!bot.hermesFace) return
+    const loginVersion = hermesLoginVersion(bot.activeAccountId)
+    const deleted = get().deletedHermesSessions.get(bot.activeAccountId)
+    const existing = returnToMainTargets.get(bot.id)
+    if (
+      existing &&
+      existing.accountId === bot.activeAccountId &&
+      existing.loginVersion === loginVersion &&
+      !deleted?.has(existing.sessionId)
+    ) {
+      return
+    }
+    const previousId = bot.activeSessionId && !bot.activeSessionId.startsWith('draft_')
+      ? bot.activeSessionId
+      : (bot.hermesPreview?.sessionId && !bot.hermesPreview.sessionId.startsWith('draft_')
+          ? bot.hermesPreview.sessionId
+          : undefined)
+    if (previousId && previousId !== nextSessionId && !deleted?.has(previousId)) {
+      returnToMainTargets.set(bot.id, { accountId: bot.activeAccountId, loginVersion, sessionId: previousId })
+    }
+  }
   const rewindKey = (botId: string, accountId: string) =>
     JSON.stringify([botId, accountId, hermesLoginVersion(accountId)])
   // Keep only live reads, not a revision per session ever visited. A confirmed truncation
@@ -2243,13 +2266,16 @@ export function createBotStoreHermesSessionsSlice(
     },
 
     switchHermesSession: async (botId, sessionId) => {
+      const returningToMain = returningToMainBots.delete(botId)
       const state = get()
       const bot = state.bots.find((b) => b.id === botId)
       if (!bot || bot.platformId !== 'hermes' || bot.hermesProfileMissing ||
           state.deletedHermesSessions.get(bot.activeAccountId)?.has(sessionId)) return
       const remembered = returnToMainTargets.get(botId)
-      if (remembered && (remembered.accountId !== bot.activeAccountId || remembered.sessionId === sessionId)) {
+      if (returningToMain || (remembered && (remembered.accountId !== bot.activeAccountId || remembered.sessionId === sessionId))) {
         returnToMainTargets.delete(botId)
+      } else if (bot.activeSessionId !== sessionId) {
+        rememberReturnToMainTarget(bot, sessionId)
       }
       setHermesSessionError(botId)
       const hermes = electronBridge()?.hermes
@@ -2442,7 +2468,7 @@ export function createBotStoreHermesSessionsSlice(
             previewId ??
             fallbackRows.find(row => row.id !== bot.activeSessionId)?.id ??
             fallbackRows[0]?.id
-          if (!targetId && bot.activeSessionId?.startsWith('draft_')) {
+          if (!targetId && (bot.activeSessionId?.startsWith('draft_') || (!bot.activeSessionId && bot.hermesSessionKey))) {
             returnToMainTargets.delete(botId)
             markSessionSelection(botId)
             setFreshSession(bot, undefined)
@@ -2451,10 +2477,21 @@ export function createBotStoreHermesSessionsSlice(
             return
           }
         }
-        if (!targetId) throw new Error(t('这个 Bot 还没有主对话。'))
+        if (!targetId) {
+          if (deletionView) {
+            setChatActionError(botId)
+            return
+          }
+          throw new Error(t('这个 Bot 还没有主对话。'))
+        }
         returnToMainTargets.delete(botId)
         setChatActionError(botId)
-        await get().switchHermesSession(botId, targetId)
+        returningToMainBots.add(botId)
+        try {
+          await get().switchHermesSession(botId, targetId)
+        } finally {
+          returningToMainBots.delete(botId)
+        }
       } catch (error) {
         if (stillSelected()) setChatActionError(botId, errorMessage(error))
       } finally {
@@ -2482,26 +2519,8 @@ export function createBotStoreHermesSessionsSlice(
       const current = () => navigation.ownsView() && !profileIsMissing(botId) &&
         (!deletionView || (deletionView() && !get().typing[botId] && !isHermesPromptSending(get().messages[botId])))
       const rememberPreviousMain = () => {
-        if (deletionView || !bot.hermesFace) return
-        const loginVersion = hermesLoginVersion(bot.activeAccountId)
-        const deleted = get().deletedHermesSessions.get(bot.activeAccountId)
-        const existing = returnToMainTargets.get(botId)
-        if (
-          existing &&
-          existing.accountId === bot.activeAccountId &&
-          existing.loginVersion === loginVersion &&
-          !deleted?.has(existing.sessionId)
-        ) {
-          return
-        }
-        const previousId = bot.activeSessionId && !bot.activeSessionId.startsWith('draft_')
-          ? bot.activeSessionId
-          : (bot.hermesPreview?.sessionId && !bot.hermesPreview.sessionId.startsWith('draft_')
-              ? bot.hermesPreview.sessionId
-              : undefined)
-        if (previousId && !deleted?.has(previousId)) {
-          returnToMainTargets.set(botId, { accountId: bot.activeAccountId, loginVersion, sessionId: previousId })
-        }
+        if (deletionView) return
+        rememberReturnToMainTarget(bot)
       }
       set(state => ({
         sessionNavigation: navigation,

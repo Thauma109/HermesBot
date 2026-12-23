@@ -297,7 +297,7 @@ export const ChatHeader = memo(function ChatHeader({ bot }: { bot: Bot }) {
                 <ArkSideChatSvg active={sideChatVisible} aria-hidden /> {sideChatVisible ? t('关闭侧边追问') : t('侧边追问')}
               </MenuItem>
             )}
-            {bot.hermesFace && bot.activeSessionId && (
+            {bot.hermesFace && (bot.activeSessionId || bot.hermesSessionKey) && (
               <MenuItem disabled={creationBlocked || !canCreateSession} onSelect={() => void openMainHermesChat(bot.id)}>
                 <MessagesSquare aria-hidden /> {t('返回主对话')}
               </MenuItem>
