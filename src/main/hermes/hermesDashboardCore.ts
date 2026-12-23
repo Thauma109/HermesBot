@@ -279,9 +279,9 @@ export const recentToolPages = new Map<string, ToolHistoryScope & {
 export const toolPageReads = new Map<string, ToolHistoryScope & { work: Promise<unknown[]> }>()
 export const manualCompressions = new Map<string, AbortController>()
 
-const PREPARED_SEND_TTL_MS = 20_000
-const PREPARED_SEND_MAX_AGE_MS = 18_000
-const STATUS_SOCKET_TTL_MS = 30_000
+export const PREPARED_SEND_TTL_MS = 120_000
+export const PREPARED_SEND_MAX_AGE_MS = 110_000
+export const STATUS_SOCKET_TTL_MS = 300_000
 type StatusSocket = {
   link?: DashboardSocket
   revision: symbol
@@ -870,6 +870,16 @@ export async function withStatusSocket<T>(id: string, fn: (link: DashboardSocket
   } finally {
     release()
   }
+}
+
+export async function withExistingStatusSocketOrTransient<T>(id: string, fn: (link: DashboardSocket) => Promise<T>): Promise<T> {
+  const owner = credentialOwner(id)
+  const revision = getHermesAccountRevision(owner)
+  const existing = statusSockets.get(owner)
+  if (existing && existing.revision === revision && existing.link?.isOpen && hasCurrentGrant(owner, existing.link)) {
+    return withStatusSocket(id, fn)
+  }
+  return usingSocket(id, fn)
 }
 
 export async function withMountedStatusSession<T>(

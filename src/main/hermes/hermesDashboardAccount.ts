@@ -42,6 +42,7 @@ import {
   verifyDashboardAccount,
   watchDashboardBinding,
   withCurrentDashboardLogin,
+  withExistingStatusSocketOrTransient,
   withMountedStatusSession,
   withStatusSocket
 } from './hermesDashboardCore'
@@ -133,7 +134,7 @@ export { checkDashboardDirect, clearDashboardState, setDashboardAccess, verifyDa
 
 export async function syncDashboardProfiles(id: string, all = true) {
   const revision = getHermesAccountRevision(id)
-  const profiles = await usingSocket(id, link => readDashboardProfiles(link, all ? undefined : boundDashboardNames(id)))
+  const profiles = await withExistingStatusSocketOrTransient(id, link => readDashboardProfiles(link, all ? undefined : boundDashboardNames(id)))
   const ids = await bindDashboardProfiles(id, revision, profiles.map(row => row.profile))
   const group = credentialOwner(id)
   return profiles.map(row => ({ ...row, group, accountId: ids.get(row.profile)! }))

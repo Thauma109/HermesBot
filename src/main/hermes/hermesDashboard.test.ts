@@ -7,13 +7,16 @@ import {
   dashboardRequestDetail,
   DashboardSocket,
   dashboardText,
+  dashboardUploadTimeoutMs,
+  FILE_MAX_DURATION_MS,
   loginDashboard,
   MAX_DASHBOARD_ERROR_DETAIL_BYTES,
   MAX_DASHBOARD_JSON_BYTES,
   MAX_DASHBOARD_TEXT_BYTES,
   normalizeDashboardUrl,
   openDashboardVoiceSocket,
-  readBoundedText
+  readBoundedText,
+  UPLOAD_BASE_TIMEOUT_MS
 } from './hermesDashboard'
 
 describe('Dashboard password transport', () => {
@@ -261,6 +264,81 @@ describe('MAIN-BOUND-PERM streaming bounded text readers and WS hardening', () =
         })
     } finally {
       emitSpy.mockRestore()
+    }
+  })
+
+  it('scales attachment upload timeout dynamically with file size and caps at FILE_MAX_DURATION_MS', () => {
+    expect(dashboardUploadTimeoutMs(0)).toBe(UPLOAD_BASE_TIMEOUT_MS)
+    expect(dashboardUploadTimeoutMs(1024 * 1024)).toBe(UPLOAD_BASE_TIMEOUT_MS)
+    const twentyOneMb = 21 * 1024 * 1024
+    expect(dashboardUploadTimeoutMs(twentyOneMb)).toBeGreaterThan(360_000)
+    expect(dashboardUploadTimeoutMs(twentyOneMb)).toBeLessThan(FILE_MAX_DURATION_MS)
+    expect(dashboardUploadTimeoutMs(100 * 1024 * 1024)).toBe(FILE_MAX_DURATION_MS)
+  })
+
+  it('keeps DashboardSocket open while buffered outbound data is draining and tolerates a single missed pong', async () => {
+    vi.useFakeTimers()
+    const listeners = new Map<string, Set<(...args: unknown[]) => void>>()
+    let buffered = 16 * 1024 * 1024
+    const fakeWs = {
+      readyState: WebSocket.OPEN,
+      get bufferedAmount() { return buffered },
+      ping: vi.fn(),
+      terminate: vi.fn(),
+      send: vi.fn(),
+      on(event: string, fn: (...args: unknown[]) => void) {
+        if (!listeners.has(event)) listeners.set(event, new Set())
+        listeners.get(event)!.add(fn)
+        return fakeWs
+      },
+      once(event: string, fn: (...args: unknown[]) => void) {
+        const wrapped = (...args: unknown[]) => {
+          listeners.get(event)?.delete(wrapped)
+          fn(...args)
+        }
+        return fakeWs.on(event, wrapped)
+      },
+      off(event: string, fn: (...args: unknown[]) => void) {
+        listeners.get(event)?.delete(fn)
+        return fakeWs
+      },
+      emit(event: string, ...args: unknown[]) {
+        for (const fn of [...(listeners.get(event) ?? [])]) fn(...args)
+      }
+    }
+    const Ctor = DashboardSocket as unknown as new (ws: unknown, baseUrl?: string) => DashboardSocket
+    const sock = new Ctor(fakeWs, 'https://hermes.example')
+    try {
+      // While large upload is still draining (bufferedAmount > 0), heartbeat must not kill the socket.
+      await vi.advanceTimersByTimeAsync(75_000)
+      expect(sock.isOpen).toBe(true)
+      expect(fakeWs.ping).not.toHaveBeenCalled()
+      expect(fakeWs.terminate).not.toHaveBeenCalled()
+
+      // Once outbound buffer drains, a single missed pong must not close the socket.
+      buffered = 0
+      await vi.advanceTimersByTimeAsync(25_000) // t=100s: ping #1
+      expect(fakeWs.ping).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(10_000) // t=110s: miss #1
+      expect(sock.isOpen).toBe(true)
+      expect(fakeWs.terminate).not.toHaveBeenCalled()
+
+      // Receiving a pong resets the missed counter so another isolated miss still survives.
+      fakeWs.emit('pong')
+      await vi.advanceTimersByTimeAsync(15_000) // t=125s: ping #2
+      expect(fakeWs.ping).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(10_000) // t=135s: miss #1 after reset
+      expect(sock.isOpen).toBe(true)
+
+      // Two consecutive missed pongs close the dead socket cleanly.
+      await vi.advanceTimersByTimeAsync(15_000) // t=150s: ping #3
+      expect(fakeWs.ping).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(10_000) // t=160s: miss #2 -> close
+      expect(sock.isOpen).toBe(false)
+      expect(fakeWs.terminate).toHaveBeenCalledTimes(1)
+    } finally {
+      sock.close()
+      vi.useRealTimers()
     }
   })
 })

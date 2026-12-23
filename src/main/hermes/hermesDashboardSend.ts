@@ -19,7 +19,7 @@ import type {
 } from '@shared/ipc'
 import { extractInlineDataUrlImages, hermesReasoningItem, splitHermesReasoning, type HermesStreamCallbacks, type HermesSendResult } from './hermesClient'
 import { HERMES_REDIRECT_LIMIT_TEXT, isHermesSilenceMarker, visibleHermesReplyText } from '@shared/hermesChatVisibility'
-import { dashboardGet, DashboardError, sanitizeErrorDetail, uploadDashboardChatFile, uploadDashboardChatImage, type DashboardSocket, type JsonRecord } from './hermesDashboard'
+import { dashboardGet, DashboardError, dashboardUploadTimeoutMs, sanitizeErrorDetail, uploadDashboardChatFile, uploadDashboardChatImage, type DashboardSocket, type JsonRecord } from './hermesDashboard'
 import { credentialOwner, getHermesAccountRevision } from './hermesStore'
 import { withFirstHermesSendWork, type HermesSendWork } from './hermesSendTiming'
 import {
@@ -1110,14 +1110,21 @@ async function uploadDashboardAttachments(
     let dataUrl: string | undefined = toDataUrl(item)
     try {
       const large = item.decodedBytes > MAX_DASHBOARD_WS_ATTACHMENT_BYTES
+      const uploadTimeoutMs = dashboardUploadTimeoutMs(item.decodedBytes)
       const res = large
         ? await link.call(
             'file.attach',
             { ...scope, session_id: runtime, name: item.att.name, data_url: dataUrl },
-            90_000,
+            uploadTimeoutMs,
             MAX_DASHBOARD_ATTACHMENT_WS_FRAME_BYTES
           )
-        : await link.call('file.attach', { ...scope, session_id: runtime, name: item.att.name, data_url: dataUrl })
+        : item.decodedBytes > 512 * 1024
+          ? await link.call(
+              'file.attach',
+              { ...scope, session_id: runtime, name: item.att.name, data_url: dataUrl },
+              uploadTimeoutMs
+            )
+          : await link.call('file.attach', { ...scope, session_id: runtime, name: item.att.name, data_url: dataUrl })
       return formatFileRef(res, item.att.name)
     } finally {
       dataUrl = undefined
@@ -1127,10 +1134,13 @@ async function uploadDashboardAttachments(
   const uploadViaHttpFile = async (item: PreparedAttachment): Promise<string> => {
     let buffer: Buffer | undefined = Buffer.from(item.b64, 'base64')
     let uploaded: JsonRecord
+    const uploadTimeoutMs = dashboardUploadTimeoutMs(item.decodedBytes)
     try {
       uploaded = await onDashboard(
         id,
-        (base, token) => uploadDashboardChatFile(base, token, profile, buffer!, item.att.name, item.mime, uploadAbort.signal),
+        (base, token) => uploadDashboardChatFile(
+          base, token, profile, buffer!, item.att.name, item.mime, uploadAbort.signal, undefined, uploadTimeoutMs
+        ),
         undefined,
         assertNotCancelled
       )
@@ -1183,10 +1193,13 @@ async function uploadDashboardAttachments(
   const attachLargeImageLegacy = async (item: PreparedAttachment): Promise<string> => {
     let dataUrl: string | undefined = toDataUrl(item)
     let uploaded: JsonRecord | undefined
+    const uploadTimeoutMs = dashboardUploadTimeoutMs(item.decodedBytes)
     try {
       uploaded = await onDashboard(
         id,
-        (base, token) => uploadDashboardChatImage(base, token, profile, dataUrl!, item.att.name, uploadAbort.signal),
+        (base, token) => uploadDashboardChatImage(
+          base, token, profile, dataUrl!, item.att.name, uploadAbort.signal, undefined, uploadTimeoutMs
+        ),
         undefined,
         assertNotCancelled
       )
@@ -1195,7 +1208,7 @@ async function uploadDashboardAttachments(
         const res = await link.call(
           'image.attach_bytes',
           { ...scope, session_id: runtime, content_base64: item.b64, filename: item.att.name },
-          60_000,
+          uploadTimeoutMs,
           MAX_DASHBOARD_ATTACHMENT_WS_FRAME_BYTES
         )
         return str(res.text) || `[User attached image: ${item.att.name}]`
@@ -1218,6 +1231,7 @@ async function uploadDashboardAttachments(
       const item = items[index]!
       try {
         if (item.isPdf) {
+          const uploadTimeoutMs = dashboardUploadTimeoutMs(item.decodedBytes)
           if (canonical) {
             try {
               results[index] = { kind: 'file', value: await uploadFilePreferringHttp(item) }
@@ -1226,7 +1240,7 @@ async function uploadDashboardAttachments(
                 const res = await link.call(
                   'pdf.attach',
                   { ...scope, session_id: runtime, content_base64: item.b64, filename: item.att.name },
-                  60_000,
+                  uploadTimeoutMs,
                   MAX_DASHBOARD_ATTACHMENT_WS_FRAME_BYTES
                 )
                 results[index] = { kind: 'file', value: formatFileRef(res, item.att.name) }
@@ -1239,7 +1253,7 @@ async function uploadDashboardAttachments(
               const res = await link.call(
                 'pdf.attach',
                 { ...scope, session_id: runtime, content_base64: item.b64, filename: item.att.name },
-                60_000,
+                uploadTimeoutMs,
                 MAX_DASHBOARD_ATTACHMENT_WS_FRAME_BYTES
               )
               results[index] = { kind: 'file', value: formatFileRef(res, item.att.name) }
@@ -1264,18 +1278,19 @@ async function uploadDashboardAttachments(
             results[index] = { kind: 'file', value: await sendWsFileAttachDataUrl(item) }
           }
         } else if (item.isImage) {
+          const uploadTimeoutMs = dashboardUploadTimeoutMs(item.decodedBytes)
           if (canonical) {
             try {
               const res = item.decodedBytes > MAX_DASHBOARD_WS_ATTACHMENT_BYTES
                 ? await link.call(
                     'image.attach_bytes',
                     { ...scope, session_id: runtime, content_base64: item.b64, filename: item.att.name },
-                    60_000,
+                    uploadTimeoutMs,
                     MAX_DASHBOARD_ATTACHMENT_WS_FRAME_BYTES
                   )
                 : await link.call('image.attach_bytes', {
                     ...scope, session_id: runtime, content_base64: item.b64, filename: item.att.name
-                  })
+                  }, uploadTimeoutMs)
               const stagedImage = extractStagedImage(res)
               results[index] = {
                 kind: 'image',
@@ -1312,7 +1327,7 @@ async function uploadDashboardAttachments(
           } else if (item.decodedBytes <= MAX_DASHBOARD_WS_ATTACHMENT_BYTES) {
             const res = await link.call('image.attach_bytes', {
               ...scope, session_id: runtime, content_base64: item.b64, filename: item.att.name
-            })
+            }, uploadTimeoutMs)
             results[index] = { kind: 'image', value: str(res.text) || `[User attached image: ${item.att.name}]` }
           } else {
             results[index] = { kind: 'image', value: await attachLargeImageLegacy(item) }
@@ -2197,16 +2212,29 @@ export async function sendDashboardMessage(req: Send, cb: DashboardStreamCallbac
     // A socket can close before prompt.submit finishes; consume the rejection
     // immediately and still propagate it when the turn is awaited below.
     void completed.catch(() => {})
-    heartbeat = setInterval(() => void link.call('gateway.ping', {}, 10_000).catch((error) => {
-      if (isUnsupportedRpcError(error)) {
-        if (heartbeat) {
-          clearInterval(heartbeat)
-          heartbeat = undefined
-        }
+    let missedGatewayPings = 0
+    heartbeat = setInterval(() => {
+      if ((link.bufferedAmount ?? 0) > 0) {
+        missedGatewayPings = 0
         return
       }
-      link.close()
-    }), 20_000)
+      void link.call('gateway.ping', {}, 10_000).then(() => {
+        missedGatewayPings = 0
+      }, (error) => {
+        if (isUnsupportedRpcError(error)) {
+          if (heartbeat) {
+            clearInterval(heartbeat)
+            heartbeat = undefined
+          }
+          return
+        }
+        if (error instanceof DashboardError && error.code === 'ws-timeout' && link.isOpen) {
+          missedGatewayPings += 1
+          if (missedGatewayPings < 2) return
+        }
+        link.close()
+      })
+    }, 20_000)
     // Mounting a session and preparing attachments can outlive a failed refresh.
     assertLoginActive(fileOwner)
     run.sending = true

@@ -4,8 +4,8 @@ import { DashboardError, DashboardSocket, type JsonRecord } from './hermesDashbo
 import * as store from './hermesStore'
 import {
   access, clearDashboardState, expiredAuthOwners, openFreshSendSocket, prepareSend, readSessionLiveStatus,
-  resetIdleDashboardTransports, setDashboardAccess, takeSendSocketWithInfo,
-  verifyDashboardAccount, withStatusSocket
+  resetIdleDashboardTransports, setDashboardAccess, STATUS_SOCKET_TTL_MS, takeSendSocketWithInfo,
+  verifyDashboardAccount, withExistingStatusSocketOrTransient, withStatusSocket
 } from './hermesDashboardCore'
 import { setDashboardSessionsChangedListener } from './hermesDashboardSessionChanges'
 
@@ -149,7 +149,7 @@ it.each(['idle', 'timeout'])('signals loss of push on local %s eviction exactly 
   await withStatusSocket('a', async () => undefined)
   connections[0].push()
   await vi.advanceTimersByTimeAsync(150)
-  if (mode === 'idle') await vi.advanceTimersByTimeAsync(30_000)
+  if (mode === 'idle') await vi.advanceTimersByTimeAsync(STATUS_SOCKET_TTL_MS)
   else {
     const timeout = new DashboardError('timeout', 408, 'ws-timeout')
     await expect(withStatusSocket('a', async () => { throw timeout })).rejects.toBe(timeout)
@@ -207,6 +207,15 @@ it('bounds retries when every handshake spans another rotation', async () => {
   expect(write).not.toHaveBeenCalled()
   expect(DashboardSocket.connect).toHaveBeenCalledTimes(2)
   expect(connections.every(link => !link.isOpen)).toBe(true)
+})
+
+it('reuses an open status socket in withExistingStatusSocketOrTransient without opening a new connection', async () => {
+  await withStatusSocket('a', async () => undefined)
+  expect(connections).toHaveLength(1)
+  const reused = await withExistingStatusSocketOrTransient('b', async link => link)
+  expect(reused).toBe(connections[0])
+  expect(connections).toHaveLength(1)
+  expect(connections[0].isOpen).toBe(true)
 })
 
 it('reacquires a fresh send socket once when a token refresh lands during handshake', async () => {

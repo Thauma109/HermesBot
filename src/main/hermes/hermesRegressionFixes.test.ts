@@ -201,12 +201,13 @@ describe('Hermes gateway & session regression fixes', () => {
       resolveConnect(fakeLink as never)
 
       await expect(pA).rejects.toThrow('Hermes 连接已更改')
-      // Even after 35s (> 30s STATUS_SOCKET_TTL_MS), inflight pB must not be closed
+      // Even after inflight work outlives the old 30s TTL, inflight pB must not be closed
       await vi.advanceTimersByTimeAsync(35_000)
       expect(fakeLink.close).not.toHaveBeenCalled()
       await expect(pB).resolves.toBe('b')
-      // After inflight reaches 0, 30s idle timer closes the socket
-      await vi.advanceTimersByTimeAsync(30_000)
+      // After inflight reaches 0, STATUS_SOCKET_TTL_MS idle timer closes the socket
+      const { STATUS_SOCKET_TTL_MS } = await import('./hermesDashboardCore')
+      await vi.advanceTimersByTimeAsync(STATUS_SOCKET_TTL_MS)
       expect(fakeLink.close).toHaveBeenCalledTimes(1)
       expect(connectSpy).toHaveBeenCalledTimes(1)
     } finally {
