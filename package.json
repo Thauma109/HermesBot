@@ -1,6 +1,6 @@
 {
   "name": "hermes-bot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Hermes Bot — a desktop client for Hermes Agent",
   "main": "./out/main/index.js",

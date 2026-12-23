@@ -3,6 +3,22 @@
 All notable changes to **Hermes Bot** are documented in this file.
 Older pre-fork entries below cover upstream BotArk/BotHub releases.
 
+## [0.2.0] - 2026-12-23
+
+### Added
+
+- **Side Chat pane (`⌘L`) & text-selection follow-up** (#27): Highlight any text in a message or toggle the split Side Chat pane to ask isolated follow-up questions without polluting the main thread, with scroll-preserving streaming, saved sub-chats, Command Palette entry, and one-click "Open in main chat".
+- **Gateway Bot sidebar section sync** (#27): Bidirectional Bot section synchronization with Hermes Gateway via `ui_meta['hermes-bots']` (`sectionId`/`sectionName`), plus a redesigned **Configure Sections** dialog with inline Bot assignment.
+- **Hybrid Intelligent UI (IUI)** (#6): Render interactive native JSX primitives and sandboxed HTML widgets inline inside messages, paired with hardened sandbox protocols and automatic gateway skill sync.
+- **Smooth downward-feather streaming text reveal** (#7): Fluid progressive reveal animation for incoming streaming replies.
+
+### Fixed
+
+- **Canonical main chat creation & reliable return-to-main** (#26): Create a Bot's initial main conversation and post-deletion replacement draft with `title: 'Bot Chat'`, remember the pre-switch session across new-chat / history / Side Chat switches, fall back cleanly on legacy Bots without a `'Bot Chat'` title, and exit empty temporary drafts without spurious errors.
+- **Intelligent UI iframe reload & live theme sync** (#25): Prevent blank iframes after sandbox reload and keep embedded sandboxes synced with live system theme changes.
+- **Streaming reveal RAF scheduling & around-view scroll lock** (#24): Prevent animation frame starvation during fast streaming bursts and clear scroll locks cleanly after exiting around-view.
+- **Narrow ChatHeader workspace label overlap** (#27): Responsive container-query layout prevents header workspace badges from overlapping controls on narrow windows.
+
 ## [0.1.0] - 2026-12-21
 
 ### Added
