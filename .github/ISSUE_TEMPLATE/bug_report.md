@@ -10,8 +10,9 @@ assignees: []
 <!-- e.g. Hermes Dashboard / API Server (API Key) -->
 
 ### System & Version / 系统与版本
-- **OS**: <!-- macOS Apple Silicon / macOS Intel -->
-- **Hermes Bot Version**: <!-- e.g. v0.1.0 -->
+- **OS**: <!-- macOS Apple Silicon / macOS Intel + macOS version -->
+- **Hermes Bot Version**: <!-- e.g. v0.2.0 -->
+- **Hermes Agent / Gateway Version**: <!-- e.g. v1.0.0+ -->
 
 ### What happened? / 问题描述
 <!-- Describe what went wrong and steps to reproduce. Please NEVER paste real tokens or passwords! -->

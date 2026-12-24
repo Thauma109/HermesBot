@@ -3,6 +3,12 @@
   <h1>Hermes Bot</h1>
   <p><strong>A lightweight, Grok-Bot-inspired macOS desktop client for Hermes Agent</strong></p>
   <p>
+    <a href="https://github.com/Thauma109/HermesBot/releases/latest"><img src="https://img.shields.io/github/v/release/Thauma109/HermesBot?label=release&amp;style=flat-square" alt="Latest Release" /></a>
+    <a href="https://github.com/Thauma109/HermesBot/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Thauma109/HermesBot/ci.yml?branch=main&amp;label=CI&amp;style=flat-square" alt="CI Status" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Thauma109/HermesBot?style=flat-square" alt="MIT License" /></a>
+    <a href="#download--install-macos"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-111111?logo=apple&amp;style=flat-square" alt="macOS Apple Silicon &amp; Intel" /></a>
+  </p>
+  <p>
     <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
   </p>
 </div>
@@ -29,12 +35,23 @@
 ## Why Hermes Bot
 
 - **Built for lightweight daily use**: Connect once to your Hermes Dashboard (or API Server) and chat across all your bots in a focused three-column layout.
-- **Multi-bot sidebar with expressive avatars**: Auto-syncs every visible profile from your Hermes Dashboard, discovers new bots automatically, and lets you pick from 42 original pure-color bot silhouettes, 11 palettes, and independent eye colors (respects macOS *Reduce Motion*).
-- **Clean, dependable chat**: Streaming replies with automatic reconnect recovery, side tool-progress rail, inline approval & clarify cards, Steer / Queue / Stop-and-Send while busy, minimal 1:1 side timeline, Markdown + LaTeX rendering, inline images, and file/attachment previews.
+- **Multi-bot sidebar with expressive avatars**: Auto-syncs every visible profile and sidebar section from your Hermes Dashboard, discovers new bots automatically, and lets you pick from 42 original pure-color bot silhouettes, 11 palettes, and independent eye colors (respects macOS *Reduce Motion*).
+- **Clean, dependable chat**: Smooth streaming replies with automatic reconnect recovery, split **Side Chat (`⌘L`)** & text-selection follow-ups, **Hybrid Intelligent UI (IUI)** inline widgets (native JSX + sandboxed HTML), side tool-progress rail, inline approval & clarify cards, Steer / Queue / Stop-and-Send while busy, minimal 1:1 side timeline, Markdown + LaTeX rendering, inline images, and file/attachment previews.
 - **Multi-bot group chats**: View and chat in Hermes Agent multi-bot rooms directly from the sidebar, with member management and history loading.
 - **Practical gateway management**: Switch session or default/auxiliary models and reasoning effort, configure providers, fallback chains, model aliases, Skills, toolsets, MCP servers, messaging channels, scheduled tasks, memory/persona files, and workspace files.
 - **Full English & Chinese UI**: Automatically follows your macOS language on first launch and can be switched anytime in **Settings**.
 - **Local-first privacy**: Zero telemetry, renderer `contextIsolation` + `sandbox`, and credentials encrypted in macOS Keychain via Electron `safeStorage`.
+
+## Hermes Bot vs. Official Hermes Desktop — Who Is It For?
+
+| | **Hermes Bot** | **Official Hermes Desktop** |
+| :--- | :--- | :--- |
+| **Best for** | Everyday multi-bot chatting, quick switching, and a calm macOS-native feel | Heavy engineering workflows, deep session graph inspection, and full admin ops |
+| **Conversation UX** | Linear chat + 1:1 side timeline + split **Side Chat (`⌘L`)** for quick follow-ups | Full session branch tree and multi-branch graph controls |
+| **Sidebar & Identity** | Grok-Bot-inspired multi-bot sidebar, bidirectional gateway section sync, 42 original silhouettes | Standard workspace & session-centric navigation |
+| **Gateway Config Parity** | Covers daily essentials: models/providers, fallback chains, Skills & Hub, MCP, cron jobs, channels, memory/persona, workspace files, doctor/backup/updates | Full upstream settings surface including remote terminal credentials & custom deny rules |
+
+For the complete feature-by-feature settings comparison, see [docs/hermes-desktop-settings.md](docs/hermes-desktop-settings.md).
 
 ## Platform & Compatibility
 
@@ -60,14 +77,12 @@
 3. Click any bot in the sidebar to resume its `Bot Chat` or pick another session from the right-hand details panel.
 4. Manage gateways anytime in **Settings → Gateways** (re-authenticate, re-sync, disconnect, or remove) and per-bot settings in **Settings → Gateway Config**.
 
-For a detailed comparison with Hermes Desktop settings, see [docs/hermes-desktop-settings.md](docs/hermes-desktop-settings.md).
-
 ## Scope & Known Boundaries
 
 Hermes Bot intentionally stays lightweight:
 
-- **No session branch tree UI**: Optimized for linear everyday conversations and quick side-timeline navigation rather than complex branching graphs.
-- **macOS first (`v0.1.0`)**: Only macOS installers are built and verified for this release.
+- **No session branch tree UI**: Optimized for linear everyday conversations, Side Chat follow-ups, and quick side-timeline navigation rather than complex branching graphs.
+- **macOS focused**: Currently built and verified for macOS (`arm64` & `x64` `.dmg` / `.zip` releases).
 - **Upstream gateway boundaries**: Single-message server-side history deletion and real-time voice calls are not included.
 
 ## Build & Verify from Source
@@ -94,6 +109,7 @@ npm run dist:dir -- --publish never
 ## Contributing & Security
 
 - Contribution workflow & architecture overview: [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/README.md](docs/README.md)
+- Support & troubleshooting: [SUPPORT.md](SUPPORT.md)
 - Security & privacy policy: [SECURITY.md](SECURITY.md)
 - Release history: [CHANGELOG.md](CHANGELOG.md)
 
