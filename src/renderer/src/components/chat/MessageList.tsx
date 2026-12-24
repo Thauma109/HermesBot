@@ -212,11 +212,21 @@ export function buildTranscriptRows(messages: readonly ChatMessage[]): Transcrip
   return rows
 }
 
+function isDoneTodoStatus(status?: string): boolean {
+  const normalized = status?.trim().toLowerCase()
+  return normalized === 'completed' || normalized === 'done'
+}
+
+function isTerminalTodoStatus(status?: string): boolean {
+  const normalized = status?.trim().toLowerCase()
+  return normalized === 'completed' || normalized === 'done' || normalized === 'cancelled' || normalized === 'canceled'
+}
+
 export function LiveTodoProgressBar({ todos }: { todos: readonly HermesTodoItem[] }) {
   const [expanded, setExpanded] = useState(false)
   if (!todos.length) return null
-  const completedCount = todos.filter(item => item.status === 'completed' || item.status === 'done').length
-  const activeItem = todos.find(item => item.status === 'in_progress') ?? todos.find(item => item.status !== 'completed' && item.status !== 'done')
+  const completedCount = todos.filter(item => isDoneTodoStatus(item.status)).length
+  const activeItem = todos.find(item => item.status === 'in_progress') ?? todos.find(item => !isTerminalTodoStatus(item.status))
   return (
     <div
       data-live-todo-progress=""
@@ -1130,7 +1140,7 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
               <TypingIndicator bot={bot} label={activityLabel} />
             </li>
           )}
-          {!isAroundMode && liveTodos && liveTodos.length > 0 && (typing || liveTodos.some(item => item.status !== 'completed' && item.status !== 'done')) && (
+          {!isAroundMode && liveTodos && liveTodos.length > 0 && liveTodos.some(item => !isTerminalTodoStatus(item.status)) && (
             <li>
               <LiveTodoProgressBar todos={liveTodos} />
             </li>
