@@ -455,7 +455,7 @@ export async function dashboardRpc(req: Exclude<HermesRpcRequest, { op: 'sendMes
         throw new DashboardError('会话历史游标无效', 400)
       }
       const recoverDelegations = req.recentOnly && Array.isArray(req.delegationIds)
-      const limit = req.previewOnly ? 8 : req.archiveWindow ? 500 : req.recentOnly || offset !== undefined || beforeCursor !== undefined ? HERMES_RECENT_HISTORY_LIMIT : 500
+      const limit = req.previewOnly ? 20 : req.archiveWindow ? 500 : req.recentOnly || offset !== undefined || beforeCursor !== undefined ? HERMES_RECENT_HISTORY_LIMIT : 500
       const buildQuery = (useCursor: boolean) => new URLSearchParams({
         ...options(id),
         limit: String(limit),

@@ -660,6 +660,13 @@ describe('Zero-wait session prefetch and stale-preview sync', () => {
       { ...baseBot, hermesPreview: { sessionId: 'sess-b', text: 'OK，已处理完毕', createdAt: 10_000 } },
       [makeMsg('hermes_10', 'OK', 10_000, { role: 'user' })]
     )).toBe(true)
+
+    // Merged pre-tool preamble + final reply vs same-second final-reply preview (even truncated) -> NOT behind.
+    const mergedReply = '涛哥，我现查一遍全场 29 个品种——哪些贴边、哪些已收盘突破但还没站稳。\n\n涛哥，结论先说：有几个贴边的观察位，但没有已经确认、能直接下的机会。'
+    expect(isBotTranscriptBehindPreview(
+      { ...baseBot, hermesPreview: { sessionId: 'sess-b', text: '涛哥，结论先说：有几个贴边的观察位，但没有已经确认', createdAt: 10_000 } },
+      [makeMsg('hermes_10', mergedReply, 10_000)]
+    )).toBe(false)
   })
 
   it('syncs bot.hermesPreview on full refreshHermesChat commit', async () => {

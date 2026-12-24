@@ -162,7 +162,7 @@ function stripTrailingEllipsis(value: string): string {
   return value.replace(/(?:\.\.\.|…)+$/, '').trimEnd()
 }
 
-function previewTextMatchesMessage(previewRaw: string, message: ChatMessage): boolean {
+export function previewTextMatchesMessage(previewRaw: string, message: ChatMessage): boolean {
   const preview = normalizePreviewCompare(previewRaw)
   if (!preview) return true
   const cleaned = message.text ? sanitizeHermesRelayPreview(message.text, 0).text : ''
@@ -173,8 +173,24 @@ function previewTextMatchesMessage(previewRaw: string, message: ChatMessage): bo
   if (local === preview) return true
   if (!cleaned && message.media?.length && (preview === '图片或附件' || preview === t('图片或附件'))) return true
   const strippedPreview = stripTrailingEllipsis(preview)
-  if (strippedPreview !== preview && strippedPreview.length > 0 && local.startsWith(strippedPreview)) return true
-  if (preview.length >= 20 && local.startsWith(preview)) return true
+  const matchesSegment = (segment: string) => {
+    if (segment === preview) return true
+    if (strippedPreview !== preview && strippedPreview.length > 0 && segment.startsWith(strippedPreview)) return true
+    if (preview.length >= 20 && segment.startsWith(preview)) return true
+    return false
+  }
+  if (matchesSegment(local)) return true
+  // Streamed replies merged with an earlier pre-tool preamble keep the server's final reply
+  // as a trailing paragraph of `message.text` while `hermesPreview` may only hold that final
+  // paragraph (possibly truncated). Match against trailing line boundaries as well.
+  if (cleaned) {
+    let idx = cleaned.indexOf('\n')
+    while (idx >= 0) {
+      const tail = normalizePreviewCompare(cleaned.slice(idx + 1))
+      if (tail && matchesSegment(tail)) return true
+      idx = cleaned.indexOf('\n', idx + 1)
+    }
+  }
   return false
 }
 
@@ -329,6 +345,8 @@ export function createBotStoreHermesSessionsSlice(
     hermesHistoryCursors,
     olderHistoryReads,
     previewDiscovery,
+    sidebarSessionWatermarks,
+    pendingSidebarWatermarks,
     historyOverlaps,
     hermesCacheKey,
     recordHistoryOffset,
@@ -910,8 +928,47 @@ export function createBotStoreHermesSessionsSlice(
           // its prompt. Use the reconciled turn for the sidebar as well.
           const visible = get().messages[botId]
           const recovered = !previewOnly && interruptedRequest(bot, visible)
-          const last = (recovered ? visible : sourceMessages)?.findLast(message =>
+          const sourceLast = sourceMessages.findLast(message => message.text.trim() || message.media?.length)
+          const visibleLast = visible?.findLast(message =>
             (!recovered || message.role === 'bot') && (message.text.trim() || message.media?.length))
+          const sameVisibleAsSource = Boolean(
+            !recovered &&
+            sourceLast &&
+            visibleLast &&
+            latestBot.activeSessionId === targetSessionId &&
+            visibleLast.role === sourceLast.role &&
+            visibleLast.createdAt >= sourceLast.createdAt &&
+            (visibleLast.id === sourceLast.id || visibleLast.createdAt === sourceLast.createdAt) &&
+            previewTextMatchesMessage(sourceLast.text, visibleLast)
+          )
+          const last = recovered ? visibleLast : (sameVisibleAsSource ? visibleLast : sourceLast)
+          const pendingMark = pendingSidebarWatermarks.get(botId)
+          const currentLoginVersion = hermesLoginVersion(latestBot.activeAccountId)
+          if (
+            pendingMark &&
+            pendingMark.accountId === latestBot.activeAccountId &&
+            pendingMark.loginVersion === currentLoginVersion &&
+            pendingMark.sessionId === targetSessionId
+          ) {
+            pendingSidebarWatermarks.delete(botId)
+            const prevMark = sidebarSessionWatermarks.get(botId)
+            const samePrevMark =
+              prevMark?.accountId === pendingMark.accountId &&
+              prevMark.loginVersion === pendingMark.loginVersion &&
+              prevMark.sessionId === pendingMark.sessionId
+            sidebarSessionWatermarks.set(botId, {
+              ...pendingMark,
+              lastActive: Math.max(
+                pendingMark.lastActive,
+                last?.createdAt ?? 0,
+                samePrevMark ? prevMark.lastActive : 0
+              ),
+              messageCount:
+                pendingMark.messageCount !== undefined && samePrevMark && prevMark.messageCount !== undefined
+                  ? Math.max(pendingMark.messageCount, prevMark.messageCount)
+                  : (pendingMark.messageCount ?? (samePrevMark ? prevMark.messageCount : undefined))
+            })
+          }
           if (!last && previewOnly && latestBot.hermesPreview?.sessionId === targetSessionId && latestBot.hermesPreview.text) return
           if (!last && !allowEmptyCreation && !latestBot.hermesPreview) return
           const preview = historyPreview(targetSessionId, last)
@@ -1992,6 +2049,91 @@ export function createBotStoreHermesSessionsSlice(
           const nextAuthor = picked.botAuthor?.isBot ? picked.botAuthor : cleaned.botAuthor
           const prev = bot.hermesPreview
           const sameSession = prev?.sessionId === picked.id
+          const localMessages = bot.activeSessionId === picked.id ? state.messages[bot.id] : undefined
+          const lastLocal = localMessages?.findLast(isHermesChatMessage)
+          const localLatestTs = localMessages?.length ? latestMessageTimestamp(localMessages) : 0
+          const loginVersion = hermesLoginVersion(bot.activeAccountId)
+          const watermark = sidebarSessionWatermarks.get(bot.id)
+          const sameWatermark =
+            watermark?.accountId === bot.activeAccountId &&
+            watermark.loginVersion === loginVersion &&
+            watermark.sessionId === picked.id
+          const isMultiMessageSession = typeof picked.messageCount === 'number' && picked.messageCount > 1
+          const countAdvanced =
+            typeof picked.messageCount === 'number' &&
+            sameWatermark &&
+            typeof watermark.messageCount === 'number' &&
+            picked.messageCount > watermark.messageCount
+          const stageWatermark = () => {
+            if (parsedTs > 0 || picked.messageCount !== undefined) {
+              pendingSidebarWatermarks.set(bot.id, {
+                accountId: bot.activeAccountId,
+                loginVersion,
+                sessionId: picked.id,
+                lastActive: parsedTs,
+                messageCount: picked.messageCount
+              })
+            }
+          }
+
+          // `/api/profiles/sessions/sidebar` returns the session's first user prompt as `preview`,
+          // NOT the latest message. Never overwrite an existing message-backed preview or loaded
+          // local transcript with `picked.preview`; instead, detect activity advances via
+          // `lastActive` / `messageCount` and let `refreshHermesChat(id, true)` fetch the real
+          // latest message from `getSessionMessages`.
+          if (lastLocal || (sameSession && Boolean(prev?.text))) {
+            // Heal a previously persisted opener preview if local messages already moved past it.
+            const poisonedWithOpener = Boolean(
+              lastLocal &&
+              sameSession &&
+              prev?.text &&
+              formattedText &&
+              normalizePreviewCompare(prev.text) === normalizePreviewCompare(formattedText) &&
+              !previewTextMatchesMessage(formattedText, lastLocal)
+            )
+            const knownTs = Math.max(
+              sameSession && !poisonedWithOpener ? prev.createdAt : 0,
+              localLatestTs,
+              sameWatermark ? watermark.lastActive : 0
+            )
+            if (parsedTs > knownTs || countAdvanced) {
+              stageWatermark()
+              advancedBotIds.push(bot.id)
+            }
+            if (poisonedWithOpener || (lastLocal && !sameSession)) {
+              const healed = historyPreview(picked.id, lastLocal)
+              if (
+                prev?.sessionId !== healed.sessionId ||
+                prev.text !== healed.text ||
+                prev.createdAt !== healed.createdAt ||
+                !sameBotAuthor(prev.botAuthor, healed.botAuthor)
+              ) {
+                changed = true
+                return { ...bot, hermesPreview: healed }
+              }
+            }
+            return bot
+          }
+
+          // Cold start / newly discovered multi-message session: do not display the first user
+          // prompt as the latest message; anchor the session ID and queue a real tail read.
+          if (isMultiMessageSession) {
+            stageWatermark()
+            advancedBotIds.push(bot.id)
+            if (!sameSession) {
+              changed = true
+              return {
+                ...bot,
+                hermesPreview: {
+                  sessionId: picked.id,
+                  text: '',
+                  createdAt: 0
+                }
+              }
+            }
+            return bot
+          }
+
           const resolvedTs = parsedTs > 0 ? parsedTs : sameSession ? prev.createdAt : 0
           if (sameSession && resolvedTs < prev.createdAt) return bot
           const nextCreatedAt = sameSession ? Math.max(prev.createdAt, resolvedTs) : resolvedTs
@@ -2000,6 +2142,7 @@ export function createBotStoreHermesSessionsSlice(
           const resolvedAuthor = preserveExistingText ? (nextAuthor ?? prev.botAuthor) : nextAuthor
 
           if (prev && (nextCreatedAt > prev.createdAt || (nextText && nextText !== prev.text) || !sameSession)) {
+            stageWatermark()
             advancedBotIds.push(bot.id)
           }
 
@@ -2395,6 +2538,19 @@ export function createBotStoreHermesSessionsSlice(
         }
         commitHistory(target, selection, before, history, Boolean(bot.hermesFace),
           replaceNonOverlapping ? { replaceNonOverlappingRemote: true } : undefined)
+        const switchedLast = history.findLast(message => message.text.trim() || message.media?.length)
+        const latestBotAfterSwitch = get().bots.find(b => b.id === botId)
+        if (switchedLast && latestBotAfterSwitch && !latestBotAfterSwitch.hermesProfileMissing &&
+            latestBotAfterSwitch.hermesPreview?.sessionId === sessionId) {
+          const preview = historyPreview(sessionId, switchedLast)
+          if (
+            latestBotAfterSwitch.hermesPreview.text !== preview.text ||
+            latestBotAfterSwitch.hermesPreview.createdAt !== preview.createdAt ||
+            !sameBotAuthor(latestBotAfterSwitch.hermesPreview.botAuthor, preview.botAuthor)
+          ) {
+            patchBot(botId, () => ({ hermesPreview: preview }))
+          }
+        }
         if (bot.hermesFace && res.ok) recordHistoryOffset(target, res.data, repaired ? 'archive' : 'initial', !replaceNonOverlapping)
         useHermesSessionActivity.getState().recordHistoryRead(loadKey, started)
         if (get().chatActionErrors[botId] === SYNC_FAILED_TEXT) setChatActionError(botId)
