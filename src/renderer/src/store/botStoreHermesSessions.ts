@@ -162,7 +162,7 @@ function stripTrailingEllipsis(value: string): string {
   return value.replace(/(?:\.\.\.|…)+$/, '').trimEnd()
 }
 
-function previewTextMatchesMessage(previewRaw: string, message: ChatMessage): boolean {
+export function previewTextMatchesMessage(previewRaw: string, message: ChatMessage): boolean {
   const preview = normalizePreviewCompare(previewRaw)
   if (!preview) return true
   const cleaned = message.text ? sanitizeHermesRelayPreview(message.text, 0).text : ''
@@ -173,8 +173,24 @@ function previewTextMatchesMessage(previewRaw: string, message: ChatMessage): bo
   if (local === preview) return true
   if (!cleaned && message.media?.length && (preview === '图片或附件' || preview === t('图片或附件'))) return true
   const strippedPreview = stripTrailingEllipsis(preview)
-  if (strippedPreview !== preview && strippedPreview.length > 0 && local.startsWith(strippedPreview)) return true
-  if (preview.length >= 20 && local.startsWith(preview)) return true
+  const matchesSegment = (segment: string) => {
+    if (segment === preview) return true
+    if (strippedPreview !== preview && strippedPreview.length > 0 && segment.startsWith(strippedPreview)) return true
+    if (preview.length >= 20 && segment.startsWith(preview)) return true
+    return false
+  }
+  if (matchesSegment(local)) return true
+  // Streamed replies merged with an earlier pre-tool preamble keep the server's final reply
+  // as a trailing paragraph of `message.text` while `hermesPreview` may only hold that final
+  // paragraph (possibly truncated). Match against trailing line boundaries as well.
+  if (cleaned) {
+    let idx = cleaned.indexOf('\n')
+    while (idx >= 0) {
+      const tail = normalizePreviewCompare(cleaned.slice(idx + 1))
+      if (tail && matchesSegment(tail)) return true
+      idx = cleaned.indexOf('\n', idx + 1)
+    }
+  }
   return false
 }
 
@@ -912,8 +928,20 @@ export function createBotStoreHermesSessionsSlice(
           // its prompt. Use the reconciled turn for the sidebar as well.
           const visible = get().messages[botId]
           const recovered = !previewOnly && interruptedRequest(bot, visible)
-          const last = (recovered ? visible : sourceMessages)?.findLast(message =>
+          const sourceLast = sourceMessages.findLast(message => message.text.trim() || message.media?.length)
+          const visibleLast = visible?.findLast(message =>
             (!recovered || message.role === 'bot') && (message.text.trim() || message.media?.length))
+          const sameVisibleAsSource = Boolean(
+            !recovered &&
+            sourceLast &&
+            visibleLast &&
+            latestBot.activeSessionId === targetSessionId &&
+            visibleLast.role === sourceLast.role &&
+            visibleLast.createdAt >= sourceLast.createdAt &&
+            (visibleLast.id === sourceLast.id || visibleLast.createdAt === sourceLast.createdAt) &&
+            previewTextMatchesMessage(sourceLast.text, visibleLast)
+          )
+          const last = recovered ? visibleLast : (sameVisibleAsSource ? visibleLast : sourceLast)
           const pendingMark = pendingSidebarWatermarks.get(botId)
           const currentLoginVersion = hermesLoginVersion(latestBot.activeAccountId)
           if (

@@ -158,4 +158,45 @@ describe('BotListItem pinned leader context menu', () => {
     )
     expect(html).toContain('最新回复内容')
   })
+
+  it('keeps the same sidebar preview when switching away from a merged pre-tool reply', () => {
+    const merged = '涛哥，我现查一遍全场 29 个品种——哪些贴边、哪些已收盘突破但还没站稳。\n\n涛哥，结论先说：有几个贴边的观察位，但没有已经确认、能直接下的机会。'
+    const finalOnly = '涛哥，结论先说：有几个贴边的观察位，但没有已经确认、能直接下的机会。'
+    const bot = makeBot('b-albrooks', 'a', {
+      activeSessionId: 'sess-ab',
+      hermesPreview: { sessionId: 'sess-ab', text: finalOnly, createdAt: 100_000 }
+    })
+    const last = {
+      id: 'hermes_664',
+      botId: bot.id,
+      accountId: 'a',
+      role: 'bot' as const,
+      text: merged,
+      createdAt: 100_000
+    }
+    const selectedHtml = renderToStaticMarkup(
+      React.createElement(BotListItem, {
+        bot,
+        status: 'online',
+        motion: 'idle',
+        last,
+        typing: false,
+        selected: true,
+        onSelect: () => {}
+      })
+    )
+    const unselectedHtml = renderToStaticMarkup(
+      React.createElement(BotListItem, {
+        bot,
+        status: 'online',
+        motion: 'idle',
+        last,
+        typing: false,
+        selected: false,
+        onSelect: () => {}
+      })
+    )
+    expect(selectedHtml).toContain('涛哥，我现查一遍全场 29 个品种')
+    expect(unselectedHtml).toContain('涛哥，我现查一遍全场 29 个品种')
+  })
 })

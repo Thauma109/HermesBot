@@ -14,6 +14,7 @@ import { cn } from '@/lib/cn'
 import { sidebarLeader } from '@/lib/selectors'
 import { enterBotChat } from '@/lib/shortcuts'
 import { useBotStore } from '@/store/botStore'
+import { previewTextMatchesMessage } from '@/store/botStoreHermesSessions'
 import type { Bot, BotActivity, ChatMessage } from '@/types'
 import * as i18n from '@/lib/i18n'
 import { useT, type TFn } from '@/lib/i18n'
@@ -257,8 +258,16 @@ export const BotListItem = memo(function BotListItem({
   const localizedLiveLabel = liveLabel && liveLabel !== 'Thinking' && liveLabel !== 'Compressing' ? t(liveLabel) : liveLabel
   const activeLabel = localizedLiveLabel && subagentNote ? `${localizedLiveLabel} · ${subagentNote}` : localizedLiveLabel ?? subagentNote
   const hasRemoteContent = Boolean(remote && (remote.text.trim() || remote.botAuthor?.isBot))
+  const remoteMatchesLast = Boolean(
+    hasRemoteContent &&
+    remote &&
+    last &&
+    remote.createdAt === last.createdAt &&
+    sameBotAuthor(remote.botAuthor, last.botAuthor) &&
+    previewTextMatchesMessage(remote.text, last)
+  )
   const remoteNewerThanLast = Boolean(hasRemoteContent && remote && last && remote.createdAt > last.createdAt)
-  const showRemote = Boolean(hasRemoteContent && remote && (!selected || !last || remoteNewerThanLast) && !activeLabel && !typing && !activityPhrase(activity, t) &&
+  const showRemote = Boolean(hasRemoteContent && remote && !remoteMatchesLast && (!selected || !last || remoteNewerThanLast) && !activeLabel && !typing && !activityPhrase(activity, t) &&
     (!bot.activeSessionId || remote.sessionId === bot.activeSessionId)
     && (!last || remote.createdAt >= last.createdAt))
   const previewModel = useMemo(() => {
