@@ -458,6 +458,30 @@ describe('Gateway v1.0.0 chat & UI parity (Part 2A)', () => {
       expect(listHtml).toContain('data-live-todo-progress')
       expect(listHtml).toContain('1/2')
       expect(listHtml).toContain('Run verification')
+
+      // Stale all-completed todos from a previous turn must stay hidden even when a new turn starts (typing=true)
+      useHermesSessionDetails.setState({
+        sessions: {
+          [targetKey]: {
+            todos: [
+              { id: '1', content: 'Check protocol', status: 'completed' },
+              { id: '2', content: 'Run verification', status: 'done' }
+            ]
+          }
+        }
+      })
+      const nextTurnHtml = renderToStaticMarkup(React.createElement(MessageList, {
+        bot: sampleBot,
+        accounts: [sampleAccount],
+        messages: [
+          makeMsg({ id: 'hermes_29', role: 'user', text: 'verify' }),
+          makeMsg({ id: 'hermes_30', role: 'bot', text: 'Done analyzing.' }),
+          makeMsg({ id: 'u_31', role: 'user', text: 'new question' })
+        ],
+        typing: true,
+        restoreWaiting: false
+      }))
+      expect(nextTurnHtml).not.toContain('data-live-todo-progress')
     })
   })
 
