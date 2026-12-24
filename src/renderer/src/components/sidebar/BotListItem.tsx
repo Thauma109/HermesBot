@@ -256,8 +256,9 @@ export const BotListItem = memo(function BotListItem({
   const subagentNote = subagentCount > 0 ? t('{count} 项子代理任务', { count: subagentCount }) : undefined
   const localizedLiveLabel = liveLabel && liveLabel !== 'Thinking' && liveLabel !== 'Compressing' ? t(liveLabel) : liveLabel
   const activeLabel = localizedLiveLabel && subagentNote ? `${localizedLiveLabel} · ${subagentNote}` : localizedLiveLabel ?? subagentNote
-  const remoteNewerThanLast = Boolean(remote && last && remote.text.trim() && remote.createdAt > last.createdAt)
-  const showRemote = Boolean(remote && (!selected || !last || remoteNewerThanLast) && !activeLabel && !typing && !activityPhrase(activity, t) &&
+  const hasRemoteContent = Boolean(remote && (remote.text.trim() || remote.botAuthor?.isBot))
+  const remoteNewerThanLast = Boolean(hasRemoteContent && remote && last && remote.createdAt > last.createdAt)
+  const showRemote = Boolean(hasRemoteContent && remote && (!selected || !last || remoteNewerThanLast) && !activeLabel && !typing && !activityPhrase(activity, t) &&
     (!bot.activeSessionId || remote.sessionId === bot.activeSessionId)
     && (!last || remote.createdAt >= last.createdAt))
   const previewModel = useMemo(() => {

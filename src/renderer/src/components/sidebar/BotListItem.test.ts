@@ -132,4 +132,30 @@ describe('BotListItem pinned leader context menu', () => {
     expect(html).toContain('取消置顶')
     expect(html).not.toContain('置顶到顶部')
   })
+
+  it('falls back to local latest message instead of rendering an empty remote preview anchor', () => {
+    const bot = makeBot('b-anchor', 'a', {
+      activeSessionId: 'sess-1',
+      hermesPreview: { sessionId: 'sess-1', text: '', createdAt: 5000 }
+    })
+    const html = renderToStaticMarkup(
+      React.createElement(BotListItem, {
+        bot,
+        status: 'online',
+        motion: 'idle',
+        last: {
+          id: 'hermes_2',
+          botId: bot.id,
+          accountId: 'a',
+          role: 'bot',
+          text: '最新回复内容',
+          createdAt: 4000
+        },
+        typing: false,
+        selected: false,
+        onSelect: () => {}
+      })
+    )
+    expect(html).toContain('最新回复内容')
+  })
 })

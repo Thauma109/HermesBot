@@ -183,6 +183,20 @@ export function createBotStoreRuntime(set: BotStoreSet, get: BotStoreGet) {
   const hermesHistoryCursors = new Map<string, string | null>()
   const olderHistoryReads = new Map<string, { all: boolean; current: () => boolean; work: Promise<number> }>()
   const previewDiscovery = new Map<string, { accountId: string; sessionId: string; expiresAt: number }>()
+  const sidebarSessionWatermarks = new Map<string, {
+    accountId: string
+    loginVersion: number
+    sessionId: string
+    lastActive: number
+    messageCount?: number
+  }>()
+  const pendingSidebarWatermarks = new Map<string, {
+    accountId: string
+    loginVersion: number
+    sessionId: string
+    lastActive: number
+    messageCount?: number
+  }>()
   const historyOverlaps = (local: ChatMessage[], remote: ChatMessage[]) => {
     const ids = new Set(local.map(message => message.id))
     return remote.some(message => ids.has(message.id))
@@ -279,6 +293,12 @@ export function createBotStoreRuntime(set: BotStoreSet, get: BotStoreGet) {
     for (const [id, preview] of previewDiscovery) {
       if (!accountId || (preview.accountId === accountId && (!sessionId || preview.sessionId === sessionId) &&
           (!botId || id === botId))) previewDiscovery.delete(id)
+    }
+    for (const map of [sidebarSessionWatermarks, pendingSidebarWatermarks]) {
+      for (const [id, mark] of map) {
+        if (!accountId || (mark.accountId === accountId && (!sessionId || mark.sessionId === sessionId) &&
+            (!botId || id === botId))) map.delete(id)
+      }
     }
     const retain = (key: string) => {
       const parsed = safeParseKey(key)
@@ -793,6 +813,8 @@ export function createBotStoreRuntime(set: BotStoreSet, get: BotStoreGet) {
     hermesReadWrites.clear()
     hermesReadAcks.clear()
     previewDiscovery.clear()
+    sidebarSessionWatermarks.clear()
+    pendingSidebarWatermarks.clear()
     for (const burst of hermesBursts.values()) burst.cancel(true)
     hermesBursts.clear()
     for (const queue of sendQueues.values()) {
@@ -1037,6 +1059,8 @@ export function createBotStoreRuntime(set: BotStoreSet, get: BotStoreGet) {
     hermesHistoryCursors,
     olderHistoryReads,
     previewDiscovery,
+    sidebarSessionWatermarks,
+    pendingSidebarWatermarks,
     hermesBursts,
     historyOverlaps,
     hermesCacheKey,

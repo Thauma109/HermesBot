@@ -3179,8 +3179,11 @@ describe('Round 2 Slice C parity (botAuthor, aroundView, latestDescendant, branc
       botAuthor: relayAuthor
     })
 
-    // applySidebarSessionsSnapshot preserves picked.botAuthor, never matches secondary accountIds, and skips when offline
-    store().applySidebarSessionsSnapshot?.('acc-1', {
+    // applySidebarSessionsSnapshot preserves existing same-session message-backed previews
+    // (because gateway `/api/profiles/sessions/sidebar` returns the first user prompt as `preview`,
+    // not the latest message), reports advancedBotIds for follow-up tail reads, preserves picked.botAuthor
+    // when seeding a brand-new session, never matches secondary accountIds, and skips when offline.
+    const snapshotOutcome = store().applySidebarSessionsSnapshot?.('acc-1', {
       supported: true,
       recents: {
         sessions: [
@@ -3198,13 +3201,43 @@ describe('Round 2 Slice C parity (botAuthor, aroundView, latestDescendant, branc
       messaging: { sessions: [] },
       errors: []
     })
+    expect(snapshotOutcome?.advancedBotIds).toContain('b1')
     expect(store().bots.find((b) => b.id === 'b1')?.hermesPreview).toEqual({
       sessionId: 's1',
+      text: 'ping from alice',
+      createdAt: 9000,
+      botAuthor: relayAuthor
+    })
+    expect(store().bots.find((b) => b.id === 'b-secondary')?.hermesPreview?.text).toBe('do not touch')
+
+    // On a newly discovered session (no existing preview/local transcript), picked.botAuthor is preserved
+    useBotStore.setState((state) => ({
+      bots: state.bots.map((entry) => entry.id === 'b1' ? { ...entry, activeSessionId: undefined, hermesPreview: undefined } : entry)
+    }))
+    store().applySidebarSessionsSnapshot?.('acc-1', {
+      supported: true,
+      recents: {
+        sessions: [
+          {
+            id: 's-new',
+            profile: 'default',
+            title: 'Bot Chat',
+            preview: 'from bob',
+            botAuthor: { name: 'Bob', handle: 'bob', isBot: true },
+            lastActive: 10_000
+          }
+        ]
+      },
+      cron: { sessions: [] },
+      messaging: { sessions: [] },
+      errors: []
+    })
+    expect(store().bots.find((b) => b.id === 'b1')?.hermesPreview).toEqual({
+      sessionId: 's-new',
       text: 'from bob',
       createdAt: 10_000_000,
       botAuthor: { name: 'Bob', handle: 'bob', isBot: true }
     })
-    expect(store().bots.find((b) => b.id === 'b-secondary')?.hermesPreview?.text).toBe('do not touch')
 
     // Offline account cannot apply snapshot; pollBackgroundSidebarSessions re-checks after RPC resolves
     const slowRpc = deferred<unknown>()
@@ -3220,7 +3253,7 @@ describe('Round 2 Slice C parity (botAuthor, aroundView, latestDescendant, branc
       ok: true,
       data: {
         supported: true,
-        recents: { sessions: [{ id: 's1', profile: 'default', preview: 'stale offline update', lastActive: 20_000 }] },
+        recents: { sessions: [{ id: 's-new', profile: 'default', preview: 'stale offline update', lastActive: 20_000 }] },
         cron: { sessions: [] },
         messaging: { sessions: [] },
         errors: []
@@ -3228,6 +3261,182 @@ describe('Round 2 Slice C parity (botAuthor, aroundView, latestDescendant, branc
     })
     await polling
     expect(store().bots.find((b) => b.id === 'b1')?.hermesPreview?.text).toBe('from bob')
+  })
+
+  it('never overwrites latest sidebar preview with first-message opener from getSidebarSessions, heals persisted opener, and avoids 30s re-fetch loops', async () => {
+    const alBrooks: Bot = {
+      ...bot,
+      id: 'b-albrooks',
+      name: 'AlBrooks',
+      activeAccountId: 'acc-ab',
+      accountIds: ['acc-ab'],
+      activeSessionId: 'sess-ab',
+      hermesPreview: { sessionId: 'sess-ab', text: '涛哥，结论先说：有几个贴边的观察位', createdAt: 100_000 },
+      hermesFace: { profile: 'albrooks', group: 'gw-trade', title: 'AlBrooks', shape: 'round', color: 'ink', animated: false }
+    }
+    const otherBot: Bot = {
+      ...bot,
+      id: 'b-other',
+      name: '咚咚',
+      activeAccountId: 'acc-dd',
+      accountIds: ['acc-dd'],
+      activeSessionId: 'sess-dd',
+      hermesFace: { profile: 'default', group: 'gw-trade', title: '咚咚', shape: 'round', color: 'ink', animated: false }
+    }
+    const coldBot: Bot = {
+      ...bot,
+      id: 'b-cold',
+      name: '冷冷',
+      activeAccountId: 'acc-ll',
+      accountIds: ['acc-ll'],
+      activeSessionId: undefined,
+      hermesPreview: undefined,
+      hermesFace: { profile: 'lengleng', group: 'gw-trade', title: '冷冷', shape: 'round', color: 'ink', animated: false }
+    }
+    useBotStore.setState({
+      bots: [alBrooks, otherBot, coldBot],
+      selectedBotId: otherBot.id,
+      accounts: {
+        'acc-ab': connected('hermes', 'acc-ab'),
+        'acc-dd': connected('hermes', 'acc-dd'),
+        'acc-ll': connected('hermes', 'acc-ll')
+      },
+      messages: {
+        'b-albrooks': [
+          { id: 'hermes_1', botId: 'b-albrooks', accountId: 'acc-ab', role: 'user', text: '帮我将附件中的闪迪看盘工具部署', createdAt: 10_000 },
+          { id: 'hermes_42', botId: 'b-albrooks', accountId: 'acc-ab', role: 'bot', text: '涛哥，结论先说：有几个贴边的观察位', createdAt: 100_000 }
+        ]
+      }
+    })
+
+    // Gateway `/api/profiles/sessions/sidebar` returns the FIRST user prompt as `preview`
+    // while `lastActive` is slightly newer than `last.createdAt` (102_500ms vs 100_000ms).
+    let abLastActive = 102_500
+    let abMessageCount = 42
+    let abTailText = '涛哥，结论先说：有几个贴边的观察位'
+    let abTailCreatedAt = 100_000
+    const rpc = vi.fn(async (req: { op: string; sessionId?: string }) => {
+      if (req.op === 'getSidebarSessions') {
+        return {
+          ok: true,
+          data: {
+            supported: true,
+            recents: {
+              sessions: [
+                {
+                  id: 'sess-ab',
+                  profile: 'albrooks',
+                  title: 'Bot Chat',
+                  preview: '帮我将附件中的闪迪看盘工具部署',
+                  lastActive: abLastActive,
+                  messageCount: abMessageCount
+                },
+                {
+                  id: 'sess-ll',
+                  profile: 'lengleng',
+                  title: 'Bot Chat',
+                  preview: '冷冷的第一条历史开场白',
+                  lastActive: 90_000,
+                  messageCount: 18
+                }
+              ]
+            },
+            cron: { sessions: [] },
+            messaging: { sessions: [] },
+            errors: []
+          }
+        }
+      }
+      if (req.op === 'getSessionMessages' && req.sessionId === 'sess-ab') {
+        return {
+          ok: true,
+          data: {
+            messages: [{ id: 'hermes_42', role: 'bot', text: abTailText, createdAt: abTailCreatedAt }]
+          }
+        }
+      }
+      if (req.op === 'getSessionMessages' && req.sessionId === 'sess-ll') {
+        return {
+          ok: true,
+          data: {
+            messages: [{ id: 'hermes_18', role: 'bot', text: '涛哥，是刚才的讲法的问题', createdAt: 89_000 }]
+          }
+        }
+      }
+      return { ok: true, data: [] }
+    })
+    vi.stubGlobal('window', { electron: { hermes: { rpc } } })
+
+    // 1. First poll: never clobbers AlBrooks with first user prompt, fetches real tail for multi-message cold bot
+    await pollBackgroundSidebarSessions({
+      ids: ['b-albrooks', 'b-other', 'b-cold'],
+      lastRead: new Map(),
+      wake: true,
+      isDisposed: () => false
+    })
+    expect(store().bots.find((b) => b.id === 'b-albrooks')?.hermesPreview?.text).toBe('涛哥，结论先说：有几个贴边的观察位')
+    expect(store().bots.find((b) => b.id === 'b-cold')?.hermesPreview?.text).toBe('涛哥，是刚才的讲法的问题')
+
+    // 2. Second poll with unchanged lastActive/messageCount: watermark prevents redundant getSessionMessages calls
+    rpc.mockClear()
+    await pollBackgroundSidebarSessions({
+      ids: ['b-albrooks', 'b-other', 'b-cold'],
+      lastRead: new Map(),
+      wake: true,
+      isDisposed: () => false
+    })
+    expect(rpc).toHaveBeenCalledTimes(1)
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ op: 'getSidebarSessions' }))
+    expect(store().bots.find((b) => b.id === 'b-albrooks')?.hermesPreview?.text).toBe('涛哥，结论先说：有几个贴边的观察位')
+
+    // 3. Real new server reply arrives -> watermark detects advance and fetches actual new reply without flashing opener
+    abLastActive = 200_500
+    abMessageCount = 44
+    abTailText = '行情提醒：PLTR 贴近上沿 207.45'
+    abTailCreatedAt = 200_000
+    rpc.mockClear()
+    await pollBackgroundSidebarSessions({
+      ids: ['b-albrooks', 'b-other', 'b-cold'],
+      lastRead: new Map(),
+      wake: true,
+      isDisposed: () => false
+    })
+    expect(store().bots.find((b) => b.id === 'b-albrooks')?.hermesPreview?.text).toBe('行情提醒：PLTR 贴近上沿 207.45')
+
+    // 4. Persisted poisoned opener from older app versions is healed immediately from local transcript
+    useBotStore.setState((state) => ({
+      bots: state.bots.map((entry) =>
+        entry.id === 'b-albrooks'
+          ? {
+              ...entry,
+              hermesPreview: {
+                sessionId: 'sess-ab',
+                text: '帮我将附件中的闪迪看盘工具部署',
+                createdAt: 102_500
+              }
+            }
+          : entry
+      )
+    }))
+    store().applySidebarSessionsSnapshot?.('acc-ab', {
+      supported: true,
+      recents: {
+        sessions: [
+          {
+            id: 'sess-ab',
+            profile: 'albrooks',
+            title: 'Bot Chat',
+            preview: '帮我将附件中的闪迪看盘工具部署',
+            lastActive: 102_500,
+            messageCount: 42
+          }
+        ]
+      },
+      cron: { sessions: [] },
+      messaging: { sessions: [] },
+      errors: []
+    })
+    expect(store().bots.find((b) => b.id === 'b-albrooks')?.hermesPreview?.text).toBe('涛哥，结论先说：有几个贴边的观察位')
   })
 
   it('limits mergePersistedWorkspace prefix migration to hermes_ user rows without truncating >2000 chars and preserves preview botAuthor', () => {

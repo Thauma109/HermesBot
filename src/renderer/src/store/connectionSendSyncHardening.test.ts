@@ -552,6 +552,7 @@ describe('Connection, Send & Sync Hardening (renderer store & adapter)', () => {
     expect(useBotStore.getState().bots[0]?.hermesPreview?.text).toBe('保留的预览')
 
     // applySidebarSessionsSnapshot merges recents + messaging + cron and reports advancedBotIds
+    // without overwriting an existing same-session preview with the session opener snippet
     const snapshotResult = useBotStore.getState().applySidebarSessionsSnapshot?.('acc-bot-a', {
       supported: true,
       recents: { sessions: [{ id: 'sess-other', title: 'Other', lastActive: 5000 }] },
@@ -559,7 +560,7 @@ describe('Connection, Send & Sync Hardening (renderer store & adapter)', () => {
       cron: { sessions: [{ id: 'sess-bot-a', title: 'Bot Chat', lastActive: 15_000, preview: '定时任务完成', profile: 'bot-a' }] }
     } as never)
     expect(snapshotResult?.advancedBotIds).toContain('bot-bot-a')
-    expect(useBotStore.getState().bots[0]?.hermesPreview?.text).toBe('定时任务完成')
+    expect(useBotStore.getState().bots[0]?.hermesPreview?.text).toBe('保留的预览')
 
     // Offline/manual account skips refreshHermesChat without hitting RPC
     useBotStore.setState({
