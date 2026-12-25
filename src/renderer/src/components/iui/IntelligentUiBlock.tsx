@@ -725,6 +725,15 @@ function IntelligentUiBody({
       {doc.nodes.map((node, idx) => (
         <Fragment key={`root-${idx}`}>{renderIuiNode(node, scope, `root-${idx}`, onSendPrompt)}</Fragment>
       ))}
+      {!closed && (
+        <div
+          data-iui-stream-badge=""
+          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/90 px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary"
+        >
+          <span className="inline-block size-1.5 animate-pulse rounded-full bg-accent-600" aria-hidden />
+          <span>{t('实时生成中…')}</span>
+        </div>
+      )}
     </div>
   )
 }

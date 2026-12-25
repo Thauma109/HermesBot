@@ -14,6 +14,7 @@ import { hasIntelligentUiFence } from '@/components/chat/markdownRenderer'
 import { filterActiveDashboardAccounts, IntelligentUiSettings } from '@/components/settings/IntelligentUiSettings'
 import { usePrefsStore } from '@/store/prefsStore'
 import { evalIuiExpression, parseIuiExpression } from './iuiEval'
+import { extractSafePartialCss, parseStreamingIuiHtml } from './iuiHtmlStream'
 import { parseIuiDocument } from './iuiParser'
 import { IntelligentUiBlock } from './IntelligentUiBlock'
 import {
@@ -247,6 +248,18 @@ const [q, setQ] = useState("Pro")
     expect(html).toContain('<code')
   })
 
+  it('renders native JSX progressively with a live badge while streaming and removes it once closed', () => {
+    const partial = `<Card title="Live Metrics"><Metric label="Latency" value="18 ms" /><Metric label="Incomp`
+    const streamingHtml = renderToStaticMarkup(createElement(IntelligentUiBlock, { code: partial, closed: false }))
+    expect(streamingHtml).toContain('Live Metrics')
+    expect(streamingHtml).toContain('18 ms')
+    expect(streamingHtml).toContain('data-iui-stream-badge=""')
+
+    const closedHtml = renderToStaticMarkup(createElement(IntelligentUiBlock, { code: '<Card title="Live Metrics"><Metric label="Latency" value="18 ms" /></Card>', closed: true }))
+    expect(closedHtml).toContain('Live Metrics')
+    expect(closedHtml).not.toContain('data-iui-stream-badge=""')
+  })
+
   it('summarizes iui and iui-html blocks cleanly inside MarkdownPreview', () => {
     const text = 'Summary line\n```iui\n<Card title="Demo"><Text>Hello</Text></Card>\n```'
     const html = renderToStaticMarkup(createElement(MarkdownPreview, { text }))
@@ -281,20 +294,157 @@ describe('Intelligent UI HTML sandbox escape hatch', () => {
     expect((fullDoc.match(/<body\b/gi) ?? []).length).toBe(1)
   })
 
-  it('renders a sandboxed allow-scripts iframe without allow-same-origin once closed, and a progress state while streaming', () => {
+  it('extracts only complete top-level CSS rules while streaming partial styles', () => {
+    const partialCss = `
+      .card { color: var(--ink); content: "}"; }
+      @media (max-width: 600px) {
+        .card { padding: 8px; }
+      }
+      /* trailing comment */
+      .pending { background: re`
+    const safe = extractSafePartialCss(partialCss)
+    expect(safe).toContain('.card { color: var(--ink); content: "}"; }')
+    expect(safe).toContain('@media (max-width: 600px)')
+    expect(safe).not.toContain('.pending')
+  })
+
+  it('parses streaming HTML incrementally without leaking partial tags, head titles, or scripts', () => {
+    // Stage 1: only document head and partial style arrived -> wait for first visible element
+    const styleOnly = parseStreamingIuiHtml(
+      '<!doctype html><html><head><title>Demo App</title><style>.box{color:red} .next{pad',
+      false
+    )
+    expect(styleOnly.hasRenderableContent).toBe(false)
+    expect(styleOnly.phase).toBe('style')
+    expect(styleOnly.headStyles).toContain('.box{color:red}')
+    expect(styleOnly.headStyles).not.toContain('.next')
+    expect(styleOnly.bodyHtml).not.toContain('Demo App')
+
+    // Stage 2: visible markup + SVG streaming -> keeps complete nodes, drops trailing half-tag/comment/entity
+    const markupStreaming = parseStreamingIuiHtml(
+      '<style>.box{padding:8px}</style><div class="box"><h3>Title &amp</h3><svg viewBox="0 0 100 100"><circle cx="10" cy="10" r="5" /><rect x="20',
+      false
+    )
+    expect(markupStreaming.hasRenderableContent).toBe(true)
+    expect(markupStreaming.phase).toBe('markup')
+    expect(markupStreaming.headStyles).toContain('.box{padding:8px}')
+    expect(markupStreaming.bodyHtml).toContain('<div class="box"><h3>Title &amp</h3>')
+    expect(markupStreaming.bodyHtml).toContain('<circle cx="10" cy="10" r="5" />')
+    expect(markupStreaming.bodyHtml).not.toContain('<rect x="20')
+
+    // Trailing partial entity & comment stripped cleanly while streaming
+    const trailingNoise = parseStreamingIuiHtml('<p>Hello &amp', false)
+    expect(trailingNoise.bodyHtml).toBe('<p>Hello ')
+    const trailingComment = parseStreamingIuiHtml('<p>Hello</p><!-- draft', false)
+    expect(trailingComment.bodyHtml).toBe('<p>Hello</p>')
+
+    // Stage 3: script streaming -> strips scripts while keeping already-rendered markup visible
+    const scriptStreaming = parseStreamingIuiHtml(
+      '<div class="box">Ready</div><script>const btn = document.querySelector(',
+      false
+    )
+    expect(scriptStreaming.hasRenderableContent).toBe(true)
+    expect(scriptStreaming.hasScript).toBe(true)
+    expect(scriptStreaming.streamingScript).toBe(true)
+    expect(scriptStreaming.phase).toBe('script')
+    expect(scriptStreaming.bodyHtml).toBe('<div class="box">Ready</div>')
+
+    // Stage 4: closed -> retains complete script for single clean activation
+    const closedDoc = parseStreamingIuiHtml(
+      '<style>.box{color:red}</style><div class="box">Ready</div><script>window.ok = 1;</script>',
+      true
+    )
+    expect(closedDoc.phase).toBe('ready')
+    expect(closedDoc.hasScript).toBe(true)
+    expect(closedDoc.streamingScript).toBe(false)
+    expect(closedDoc.bodyHtml).toContain('<script>window.ok = 1;</script>')
+  })
+
+  it('mounts sandboxed live-streaming iframe as soon as visible markup arrives and upgrades cleanly on close', () => {
+    // Still inside <style> with no visible markup yet -> compact waiting state, no empty iframe
+    const styleOnlyHtml = renderToStaticMarkup(
+      createElement(IntelligentUiHtmlFrame, { code: '<style>.card { padding: 12px; }', closed: false })
+    )
+    expect(styleOnlyHtml).toContain('data-iui-html=""')
+    expect(styleOnlyHtml).toContain('data-iui-streaming=""')
+    expect(styleOnlyHtml).not.toContain('<iframe')
+
+    // Visible markup arrived while still streaming -> mounts sandboxed iframe immediately with live badge
     const streamingHtml = renderToStaticMarkup(
       createElement(IntelligentUiHtmlFrame, { code: '<div>loading', closed: false })
     )
     expect(streamingHtml).toContain('data-iui-html=""')
-    expect(streamingHtml).not.toContain('<iframe')
+    expect(streamingHtml).toContain('data-iui-streaming=""')
+    expect(streamingHtml).toContain('<iframe')
+    expect(streamingHtml).toContain('sandbox="allow-scripts"')
+    expect(streamingHtml).not.toContain('allow-same-origin')
+    expect(streamingHtml).toContain('data-iui-stream-badge=""')
 
+    // Streaming script stage keeps iframe mounted and updates badge copy
+    const scriptPhaseHtml = renderToStaticMarkup(
+      createElement(IntelligentUiHtmlFrame, {
+        code: '<div>Interactive</div><script>const x = ',
+        closed: false
+      })
+    )
+    expect(scriptPhaseHtml).toContain('<iframe')
+    expect(scriptPhaseHtml).toContain('data-iui-stream-badge=""')
+
+    // Closed frame drops streaming attributes/badge and renders full sandboxed iframe
     const closedHtml = renderToStaticMarkup(
       createElement(IntelligentUiHtmlFrame, { code: '<div>ready</div>', closed: true })
     )
     expect(closedHtml).toContain('<iframe')
     expect(closedHtml).toContain('sandbox="allow-scripts"')
     expect(closedHtml).not.toContain('allow-same-origin')
+    expect(closedHtml).not.toContain('data-iui-stream-badge=""')
     expect(closedHtml).toContain('data-file-drop-preview-iframe=""')
+  })
+
+  it('supports in-place streaming patches followed by clean script activation without reloading', () => {
+    const handshake = createIuiProtocolHandshake()
+    const win = { postMessage: vi.fn() }
+
+    handshake.markReady(win)
+    // Stream patch #1 and dedup check
+    expect(
+      handshake.postStreamPatchIfReady(win, '0\0\0<div>1</div>', {
+        type: 'hermes-iui:stream-patch',
+        bodyHtml: '<div>1</div>'
+      })
+    ).toBe(true)
+    expect(
+      handshake.postStreamPatchIfReady(win, '0\0\0<div>1</div>', {
+        type: 'hermes-iui:stream-patch',
+        bodyHtml: '<div>1</div>'
+      })
+    ).toBe(false)
+    expect(handshake.hasExecutedScriptsFor(win)).toBe(false)
+
+    // Stream patch #2 arrives
+    expect(
+      handshake.postStreamPatchIfReady(win, '0\0\0<div>12</div>', {
+        type: 'hermes-iui:stream-patch',
+        bodyHtml: '<div>12</div>'
+      })
+    ).toBe(true)
+    expect(handshake.hasExecutedScriptsFor(win)).toBe(false)
+
+    // Fence closes -> final render activates scripts in-place on the same ready window
+    expect(
+      handshake.postRenderIfReady(
+        win,
+        '0\0\0<div>12</div><script>run()</script>',
+        { type: 'hermes-iui:render', bodyHtml: '<div>12</div><script>run()</script>' },
+        { executesScripts: true }
+      )
+    ).toBe(true)
+    expect(handshake.hasExecutedScriptsFor(win)).toBe(true)
+    expect(win.postMessage).toHaveBeenCalledTimes(3)
+
+    // Reset clears script-executed state
+    handshake.reset()
+    expect(handshake.hasExecutedScriptsFor(win)).toBe(false)
   })
 
   it('prevents blank-iframe reload race by gating protocol render on exact ready contentWindow identity', () => {

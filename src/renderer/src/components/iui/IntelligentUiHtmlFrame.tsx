@@ -1,19 +1,19 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Check, Code2, Copy, Maximize2, Minimize2, RotateCw } from 'lucide-react'
+import { buildIuiSandboxShellHtml, IUI_SANDBOX_CSP } from '@shared/iuiSandboxShell'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { useT } from '@/lib/i18n'
 import { useClipboardFeedback } from '@/hooks/useClipboardFeedback'
 import { usePrefsStore } from '@/store/prefsStore'
+import { parseStreamingIuiHtml } from './iuiHtmlStream'
 
 const MIN_FRAME_HEIGHT = 120
 const DEFAULT_FRAME_HEIGHT = 260
 const MAX_FRAME_HEIGHT = 680
 const EXPANDED_FRAME_HEIGHT = 960
+const STREAM_PATCH_INTERVAL_MS = 80
 const HERMES_IUI_SANDBOX_URL = 'hermes-iui://sandbox/frame'
-
-const SANDBOX_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
 
 const DARK_SCHEME_QUERY = '(prefers-color-scheme: dark)'
 
@@ -61,26 +61,42 @@ export interface IuiProtocolHandshake {
   postRenderIfReady: (
     currentWindow: IuiProtocolFrameWindow | null | undefined,
     renderKey: string,
+    payload: unknown,
+    options?: { executesScripts?: boolean }
+  ) => boolean
+  postStreamPatchIfReady: (
+    currentWindow: IuiProtocolFrameWindow | null | undefined,
+    patchKey: string,
     payload: unknown
   ) => boolean
   isReadyFor: (currentWindow: IuiProtocolFrameWindow | null | undefined) => boolean
+  hasExecutedScriptsFor: (currentWindow: IuiProtocolFrameWindow | null | undefined) => boolean
 }
 
 /**
- * Tracks protocol-sandbox iframe readiness by exact contentWindow identity so remounting
- * an iframe (e.g. clicking "Reset Sandbox" or updating streamed code) never posts a render
- * payload into an unready about:blank window and never poisons the deduplication key.
+ * Tracks sandbox iframe readiness, streaming DOM patches, and script execution by exact
+ * `contentWindow` identity so:
+ * - Streaming HTML updates morph in-place without reloading the iframe or polluting JS scope.
+ * - Closing a streamed fence upgrades the already-ready iframe in-place with zero white flash.
+ * - Remounting ("Reset Sandbox" or editing already-executed script code) never posts to an
+ *   unready `about:blank` window or poisons the deduplication key.
  */
 export function createIuiProtocolHandshake(): IuiProtocolHandshake {
   let readyWindow: IuiProtocolFrameWindow | null = null
   let renderedWindow: IuiProtocolFrameWindow | null = null
   let lastRenderedKey = ''
+  let patchedWindow: IuiProtocolFrameWindow | null = null
+  let lastPatchedKey = ''
+  let scriptsExecutedWindow: IuiProtocolFrameWindow | null = null
 
   return {
     reset() {
       readyWindow = null
       renderedWindow = null
       lastRenderedKey = ''
+      patchedWindow = null
+      lastPatchedKey = ''
+      scriptsExecutedWindow = null
     },
     markReady(frameWindow) {
       if (!frameWindow) return
@@ -90,24 +106,54 @@ export function createIuiProtocolHandshake(): IuiProtocolHandshake {
           renderedWindow = null
           lastRenderedKey = ''
         }
+        if (patchedWindow !== frameWindow) {
+          patchedWindow = null
+          lastPatchedKey = ''
+        }
+        if (scriptsExecutedWindow !== frameWindow) {
+          scriptsExecutedWindow = null
+        }
       }
     },
-    postRenderIfReady(currentWindow, renderKey, payload) {
+    postStreamPatchIfReady(currentWindow, patchKey, payload) {
+      if (!currentWindow || currentWindow !== readyWindow) return false
+      if (patchedWindow === currentWindow && lastPatchedKey === patchKey) return false
+      try {
+        patchedWindow = currentWindow
+        lastPatchedKey = patchKey
+        currentWindow.postMessage(payload, '*')
+        return true
+      } catch {
+        patchedWindow = null
+        lastPatchedKey = ''
+        return false
+      }
+    },
+    postRenderIfReady(currentWindow, renderKey, payload, options) {
       if (!currentWindow || currentWindow !== readyWindow) return false
       if (renderedWindow === currentWindow && lastRenderedKey === renderKey) return false
       try {
         renderedWindow = currentWindow
         lastRenderedKey = renderKey
+        if (options?.executesScripts) {
+          scriptsExecutedWindow = currentWindow
+        }
         currentWindow.postMessage(payload, '*')
         return true
       } catch {
         renderedWindow = null
         lastRenderedKey = ''
+        if (options?.executesScripts && scriptsExecutedWindow === currentWindow) {
+          scriptsExecutedWindow = null
+        }
         return false
       }
     },
     isReadyFor(currentWindow) {
       return Boolean(currentWindow && currentWindow === readyWindow)
+    },
+    hasExecutedScriptsFor(currentWindow) {
+      return Boolean(currentWindow && currentWindow === scriptsExecutedWindow)
     }
   }
 }
@@ -147,45 +193,19 @@ function themeCssVars(dark: boolean): Record<string, string> {
   }
 }
 
-function normalizeHtmlFragment(raw: string): { headStyles: string; bodyHtml: string } {
-  const trimmed = raw.trim()
-  if (!/<(?:!doctype|html|head|body)\b/i.test(trimmed)) {
-    return { headStyles: '', bodyHtml: raw }
-  }
-  const styles: string[] = []
-  const headMatch = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(trimmed)
-  if (headMatch?.[1]) {
-    const styleRe = /<style\b[^>]*>[\s\S]*?<\/style>/gi
-    let m: RegExpExecArray | null
-    while ((m = styleRe.exec(headMatch[1]))) {
-      styles.push(m[0])
-    }
-  }
-  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(trimmed)
-  const bodyHtml = bodyMatch
-    ? bodyMatch[1]!
-    : trimmed
-        .replace(/<!doctype\b[^>]*>/gi, '')
-        .replace(/<\/?(?:html|head|body)\b[^>]*>/gi, '')
-        .replace(/<meta\b[^>]*>/gi, '')
-        .replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, '')
-  return { headStyles: styles.join('\n'), bodyHtml }
-}
-
 export function buildIntelligentUiHtmlSrcDoc(html: string, frameId: string, dark: boolean): string {
   const vars = themeCssVars(dark)
   const varCss = Object.entries(vars)
     .map(([k, v]) => `${k}:${v}`)
     .join(';')
   const safeFrameId = JSON.stringify(frameId)
-  const { headStyles, bodyHtml } = normalizeHtmlFragment(html)
-  // Escape closing script tags inside user HTML shouldn't touch our head bootstrap; we inject head first.
+  const { headStyles, bodyHtml } = parseStreamingIuiHtml(html, true)
   return `<!doctype html>
 <html lang="en" style="color-scheme:${dark ? 'dark' : 'light'}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}" />
+<meta http-equiv="Content-Security-Policy" content="${IUI_SANDBOX_CSP}" />
 <style>
 :root { ${varCss}; }
 *, *::before, *::after { box-sizing: border-box; }
@@ -286,85 +306,184 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
   const systemDark = useSystemDarkMode()
   const dark = resolveDarkMode(themePref, systemDark)
   const initialDarkRef = useRef(dark)
+  const startedStreamingRef = useRef(!closed)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const rawHeightRef = useRef<number | null>(null)
-  const [height, setHeight] = useState(DEFAULT_FRAME_HEIGHT)
+  const [height, setHeight] = useState(() => (closed ? DEFAULT_FRAME_HEIGHT : MIN_FRAME_HEIGHT))
   const [expanded, setExpanded] = useState(false)
   const [showSource, setShowSource] = useState(false)
-  const [previewWhileStreaming, setPreviewWhileStreaming] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
   const [inView, setInView] = useState(true)
   const { copied, copy } = useClipboardFeedback(frameId)
 
+  const parsed = useMemo(() => parseStreamingIuiHtml(code, closed), [code, closed])
   const useProtocolSandbox = useMemo(() => Boolean(getBridge()), [])
-  const shouldMountFrame = !showSource && (closed || previewWhileStreaming) && inView
-  const fragment = useMemo(() => normalizeHtmlFragment(code), [code])
-  const srcDoc = useMemo(
-    () => (!useProtocolSandbox && shouldMountFrame ? buildIntelligentUiHtmlSrcDoc(code, frameId, initialDarkRef.current) : ''),
-    [useProtocolSandbox, shouldMountFrame, code, frameId]
-  )
+  const useMessageTransport = useProtocolSandbox || startedStreamingRef.current
+  const canRenderFrame = closed || parsed.hasRenderableContent
+  const shouldMountFrame = !showSource && canRenderFrame && inView
+
   const frameSrc = useProtocolSandbox && shouldMountFrame ? `${HERMES_IUI_SANDBOX_URL}#${frameId}` : undefined
+  const streamShellSrcDoc = useMemo(
+    () =>
+      !useProtocolSandbox && useMessageTransport && shouldMountFrame
+        ? buildIuiSandboxShellHtml({
+            frameId,
+            dark: initialDarkRef.current,
+            tokens: themeCssVars(initialDarkRef.current)
+          })
+        : '',
+    // Intentionally excludes `code` and `dark` so the shell mounts once and receives
+    // incremental `stream-patch`, `render`, and `theme` updates via postMessage without reloading.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [useProtocolSandbox, useMessageTransport, shouldMountFrame, frameId, reloadNonce]
+  )
+  const staticSrcDoc = useMemo(
+    () =>
+      !useMessageTransport && shouldMountFrame
+        ? buildIntelligentUiHtmlSrcDoc(code, frameId, initialDarkRef.current)
+        : '',
+    [useMessageTransport, shouldMountFrame, code, frameId]
+  )
+  const srcDoc = useProtocolSandbox ? undefined : useMessageTransport ? streamShellSrcDoc : staticSrcDoc
+
   const handshakeRef = useRef<IuiProtocolHandshake | null>(null)
   if (!handshakeRef.current) {
     handshakeRef.current = createIuiProtocolHandshake()
   }
-  const hasRenderedOnceRef = useRef(false)
   const prevCodeRef = useRef(code)
+  const lastPatchAtRef = useRef(0)
+  const patchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const triggerReload = useCallback(() => {
-    handshakeRef.current?.reset()
-    setReloadNonce((n) => n + 1)
+  const latestRef = useRef({
+    closed,
+    code,
+    parsed,
+    dark,
+    reloadNonce,
+    frameId
+  })
+  latestRef.current = { closed, code, parsed, dark, reloadNonce, frameId }
+
+  const clearPendingPatchTimer = useCallback(() => {
+    if (patchTimerRef.current !== null) {
+      clearTimeout(patchTimerRef.current)
+      patchTimerRef.current = null
+    }
   }, [])
 
-  // When code changes while a protocol frame is already mounted (e.g. preview-while-streaming -> final),
-  // remount the iframe for a clean global JS scope so top-level const/let declarations never collide.
+  const triggerReload = useCallback(() => {
+    clearPendingPatchTimer()
+    handshakeRef.current?.reset()
+    lastPatchAtRef.current = 0
+    setReloadNonce((n) => n + 1)
+  }, [clearPendingPatchTimer])
+
+  // Only remount the iframe when code changes *after* user scripts have already executed
+  // (e.g. edited reply), so top-level const/let declarations never collide. During live
+  // streaming no scripts run, so transitioning from streaming -> closed upgrades in-place!
   useEffect(() => {
     if (prevCodeRef.current !== code) {
       prevCodeRef.current = code
-      if (useProtocolSandbox && shouldMountFrame && hasRenderedOnceRef.current) {
+      if (
+        useMessageTransport &&
+        shouldMountFrame &&
+        handshakeRef.current?.hasExecutedScriptsFor(iframeRef.current?.contentWindow)
+      ) {
         triggerReload()
       }
     }
-  }, [code, useProtocolSandbox, shouldMountFrame, triggerReload])
+  }, [code, useMessageTransport, shouldMountFrame, triggerReload])
 
-  const renderKey = `${reloadNonce}\0${code}`
-
-  const postRenderToFrame = useCallback(() => {
-    if (!useProtocolSandbox) return
+  const flushMessageToFrame = useCallback(() => {
+    if (!useMessageTransport) return
     const win = iframeRef.current?.contentWindow
     if (!win) return
-    const posted = handshakeRef.current?.postRenderIfReady(win, renderKey, {
-      type: 'hermes-iui:render',
-      id: frameId,
-      headStyles: fragment.headStyles,
-      bodyHtml: fragment.bodyHtml,
-      dark: initialDarkRef.current,
-      tokens: themeCssVars(initialDarkRef.current)
-    })
-    if (posted) {
-      hasRenderedOnceRef.current = true
-    }
-  }, [useProtocolSandbox, renderKey, frameId, fragment.headStyles, fragment.bodyHtml])
+    const { closed: isClosed, parsed: curParsed, dark: curDark, reloadNonce: nonce, frameId: id } = latestRef.current
+    const tokens = themeCssVars(curDark)
 
-  const handleProtocolFrameLoad = useCallback(() => {
-    if (!useProtocolSandbox) return
-    const win = iframeRef.current?.contentWindow
-    if (!win) return
-    handshakeRef.current?.markReady(win)
-    postRenderToFrame()
-  }, [useProtocolSandbox, postRenderToFrame])
-
-  useEffect(() => {
-    if (!shouldMountFrame) {
-      handshakeRef.current?.reset()
-      hasRenderedOnceRef.current = false
+    if (!isClosed) {
+      const patchKey = `${nonce}\0${curParsed.headStyles}\0${curParsed.bodyHtml}`
+      const sent = handshakeRef.current?.postStreamPatchIfReady(win, patchKey, {
+        type: 'hermes-iui:stream-patch',
+        id,
+        headStyles: curParsed.headStyles,
+        bodyHtml: curParsed.bodyHtml,
+        dark: curDark,
+        tokens
+      })
+      if (sent) {
+        lastPatchAtRef.current = Date.now()
+      }
       return
     }
-    if (useProtocolSandbox && handshakeRef.current?.isReadyFor(iframeRef.current?.contentWindow)) {
-      postRenderToFrame()
+
+    const renderKey = `${nonce}\0${curParsed.headStyles}\0${curParsed.bodyHtml}`
+    handshakeRef.current?.postRenderIfReady(
+      win,
+      renderKey,
+      {
+        type: 'hermes-iui:render',
+        id,
+        headStyles: curParsed.headStyles,
+        bodyHtml: curParsed.bodyHtml,
+        dark: curDark,
+        tokens
+      },
+      { executesScripts: curParsed.hasScript }
+    )
+  }, [useMessageTransport])
+
+  const handleFrameLoad = useCallback(() => {
+    if (!useMessageTransport) return
+    const win = iframeRef.current?.contentWindow
+    if (!win) return
+    clearPendingPatchTimer()
+    handshakeRef.current?.markReady(win)
+    flushMessageToFrame()
+  }, [useMessageTransport, clearPendingPatchTimer, flushMessageToFrame])
+
+  // Drive throttled live DOM morph patches while streaming, and immediate final render on close.
+  useEffect(() => {
+    if (!shouldMountFrame) {
+      clearPendingPatchTimer()
+      handshakeRef.current?.reset()
+      lastPatchAtRef.current = 0
+      return
     }
-  }, [shouldMountFrame, useProtocolSandbox, postRenderToFrame])
+    if (!useMessageTransport) return
+    const win = iframeRef.current?.contentWindow
+    if (!handshakeRef.current?.isReadyFor(win)) return
+
+    if (closed) {
+      clearPendingPatchTimer()
+      flushMessageToFrame()
+      return
+    }
+
+    const now = Date.now()
+    const elapsed = now - lastPatchAtRef.current
+    if (lastPatchAtRef.current === 0 || elapsed >= STREAM_PATCH_INTERVAL_MS) {
+      clearPendingPatchTimer()
+      flushMessageToFrame()
+    } else if (patchTimerRef.current === null) {
+      patchTimerRef.current = setTimeout(() => {
+        patchTimerRef.current = null
+        flushMessageToFrame()
+      }, STREAM_PATCH_INTERVAL_MS - elapsed)
+    }
+  }, [
+    shouldMountFrame,
+    useMessageTransport,
+    closed,
+    parsed.headStyles,
+    parsed.bodyHtml,
+    reloadNonce,
+    clearPendingPatchTimer,
+    flushMessageToFrame
+  ])
+
+  useEffect(() => clearPendingPatchTimer, [clearPendingPatchTimer])
 
   // Live-sync light/dark theme tokens into already-mounted sandboxed iframe without reloading state.
   useEffect(() => {
@@ -386,28 +505,39 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
       const data = event.data as { type?: unknown; id?: unknown; height?: unknown; text?: unknown } | null
       if (!data || data.id !== frameId) return
       if (data.type === 'hermes-iui:ready') {
+        clearPendingPatchTimer()
         handshakeRef.current?.markReady(frameWindow)
-        postRenderToFrame()
+        flushMessageToFrame()
       } else if (data.type === 'hermes-iui:resize' && typeof data.height === 'number' && Number.isFinite(data.height)) {
         const raw = Math.ceil(data.height) + 4
         rawHeightRef.current = raw
         const cap = expanded ? EXPANDED_FRAME_HEIGHT : MAX_FRAME_HEIGHT
         const clamped = Math.max(MIN_FRAME_HEIGHT, Math.min(cap, raw))
-        setHeight(clamped)
+        if (!latestRef.current.closed) {
+          // Grow smoothly downward while streaming without vertical jitter.
+          setHeight((prev) => Math.max(prev, clamped))
+        } else {
+          setHeight(clamped)
+        }
       } else if (data.type === 'hermes-iui:prompt' && typeof data.text === 'string' && data.text.trim()) {
         onSendPrompt?.(data.text.trim().slice(0, 2000))
       }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [frameId, expanded, onSendPrompt, postRenderToFrame])
+  }, [frameId, expanded, onSendPrompt, clearPendingPatchTimer, flushMessageToFrame])
 
-  // Re-clamp immediately when user toggles expand/collapse without waiting for a new iframe resize event.
+  // Settle to exact measured height once streaming closes or when user toggles expand/collapse.
   useEffect(() => {
     if (rawHeightRef.current === null) return
     const cap = expanded ? EXPANDED_FRAME_HEIGHT : MAX_FRAME_HEIGHT
-    setHeight(Math.max(MIN_FRAME_HEIGHT, Math.min(cap, rawHeightRef.current)))
-  }, [expanded])
+    const clamped = Math.max(MIN_FRAME_HEIGHT, Math.min(cap, rawHeightRef.current))
+    if (closed) {
+      setHeight(clamped)
+    } else {
+      setHeight((prev) => Math.max(prev, clamped))
+    }
+  }, [expanded, closed])
 
   // Pause far off-screen HTML iframes to keep long chats light on memory.
   useEffect(() => {
@@ -424,12 +554,14 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
     return () => observer.disconnect()
   }, [])
 
-  const lineCount = useMemo(() => code.split('\n').length, [code])
+  const streamingBadgeText =
+    parsed.phase === 'script' ? t('正在加载交互脚本…') : t('实时生成中…')
 
   return (
     <div
       ref={containerRef}
       data-iui-html=""
+      data-iui-streaming={!closed ? '' : undefined}
       className="group/iui relative my-2 overflow-hidden rounded-xl border border-line bg-surface shadow-soft"
     >
       <div
@@ -488,35 +620,39 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
         <pre className="max-h-[420px] overflow-auto bg-sunken/30 p-3 pt-9 font-mono text-[12px] leading-[1.55] text-ink">
           <code>{code}</code>
         </pre>
-      ) : !closed && !previewWhileStreaming ? (
-        <div className="flex items-center justify-between gap-3 px-3.5 py-4 text-[12.5px] text-ink-secondary">
-          <div className="flex items-center gap-2">
-            <span className="inline-block size-2 animate-pulse rounded-full bg-accent-600" aria-hidden />
-            <span>{t('正在生成交互界面（已接收 {count} 行）…', { count: lineCount })}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setPreviewWhileStreaming(true)}
-            className="shrink-0 rounded-md border border-line bg-surface px-2 py-1 text-[11.5px] font-medium text-ink hover:bg-hover"
-          >
-            {t('提前预览')}
-          </button>
+      ) : !canRenderFrame ? (
+        <div className="flex items-center gap-2 px-3.5 py-4 text-[12.5px] text-ink-secondary">
+          <span className="inline-block size-2 animate-pulse rounded-full bg-accent-600" aria-hidden />
+          <span>{parsed.headStyles ? t('正在生成界面样式…') : t('正在组装交互界面…')}</span>
         </div>
       ) : !inView ? (
         <div style={{ height }} className="grid place-items-center bg-sunken/20 text-[12px] text-ink-muted">
           {t('滚回此处以恢复交互沙箱')}
         </div>
       ) : (
-        <iframe
-          key={reloadNonce}
-          ref={iframeRef}
-          data-file-drop-preview-iframe=""
-          title={t('Intelligent UI 交互沙箱')}
-          sandbox="allow-scripts"
-          {...(frameSrc ? { src: frameSrc, onLoad: handleProtocolFrameLoad } : { srcDoc })}
-          style={{ height }}
-          className={cn('block w-full border-0 bg-transparent transition-[height] duration-150')}
-        />
+        <div className="relative">
+          <iframe
+            key={reloadNonce}
+            ref={iframeRef}
+            data-file-drop-preview-iframe=""
+            title={t('Intelligent UI 交互沙箱')}
+            sandbox="allow-scripts"
+            {...(frameSrc
+              ? { src: frameSrc, onLoad: handleFrameLoad }
+              : { srcDoc, ...(useMessageTransport ? { onLoad: handleFrameLoad } : {}) })}
+            style={{ height }}
+            className="block w-full border-0 bg-transparent transition-[height] duration-150"
+          />
+          {!closed && (
+            <div
+              data-iui-stream-badge=""
+              className="pointer-events-none absolute right-2.5 bottom-2 z-10 inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/90 px-2.5 py-1 text-[11px] font-medium text-ink-secondary shadow-soft backdrop-blur-sm"
+            >
+              <span className="inline-block size-1.5 animate-pulse rounded-full bg-accent-600" aria-hidden />
+              <span>{streamingBadgeText}</span>
+            </div>
+          )}
+        </div>
       )}
     </div>
   )
