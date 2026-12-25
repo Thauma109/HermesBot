@@ -57,6 +57,25 @@ describe('SystemNoticeRow UI and transcript integration', () => {
     const enHtml = renderToStaticMarkup(createElement(SystemNoticeRow, { message: msg, notice }))
     expect(enHtml).toContain(HERMES_FAILED_TURN_NOTICE)
     expect(enHtml).toContain('Details')
+
+    // Bare machine codes (like loop_error) without real detail/fix must not render an empty Details toggle
+    usePrefsStore.setState({ locale: 'zh' })
+    const bareCodeNotice: HermesSystemNotice = {
+      kind: 'failed_turn',
+      tone: 'warning',
+      presentation: 'card',
+      displayKind: 'failed_turn',
+      code: 'loop_error',
+      body: HERMES_FAILED_TURN_NOTICE,
+      retryable: true
+    }
+    const bareHtml = renderToStaticMarkup(createElement(SystemNoticeRow, {
+      message: makeMessage({ id: 'hermes_2b', role: 'bot', text: HERMES_FAILED_TURN_NOTICE, systemNotice: bareCodeNotice }),
+      notice: bareCodeNotice
+    }))
+    expect(bareHtml).toContain('这条请求未被处理，如需继续执行请重新发送。')
+    expect(bareHtml).not.toContain('详情')
+    expect(bareHtml).not.toContain('loop_error')
   })
 
   it('renders model_switch and compaction notices as compact centered pills', () => {

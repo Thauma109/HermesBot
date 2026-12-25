@@ -261,8 +261,8 @@ export const SystemNoticeRow = memo(function SystemNoticeRow({
     )
   }
 
-  const showDetailCode = Boolean(notice.code && !GENERIC_DETAIL_CODES.has(notice.code))
-  const hasDetails = Boolean(notice.detail || notice.fix || showDetailCode)
+  const hasDetails = Boolean(notice.detail || notice.fix)
+  const showDetailCode = Boolean(hasDetails && notice.code && !GENERIC_DETAIL_CODES.has(notice.code))
   const compactSingleLine = !label && !body.includes('\n') && body.length <= 72
 
   return (
