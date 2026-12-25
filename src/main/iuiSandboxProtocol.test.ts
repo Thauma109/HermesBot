@@ -22,16 +22,29 @@ describe('iuiSandboxProtocol', () => {
     expect(isAllowedIuiFrameUrl('javascript:alert(1)')).toBe(false)
   })
 
-  it('builds a strict-CSP sandbox shell that executes inline scripts and strips external script src', () => {
+  it('builds a strict-CSP sandbox shell supporting live DOM morph patches and inline script execution', () => {
     const html = buildIuiSandboxShellHtml()
     expect(html).toContain(IUI_SANDBOX_CSP)
     expect(html).toContain("default-src 'none'")
     expect(html).toContain("connect-src 'none'")
     expect(html).toContain('hermes-iui:ready')
+    expect(html).toContain('hermes-iui:stream-patch')
     expect(html).toContain('hermes-iui:render')
     expect(html).toContain('hermes-iui:theme')
     expect(html).toContain('hermes-iui:resize')
+    expect(html).toContain('morphChildren')
+    expect(html).toContain('morphAttributes')
+    expect(html).not.toContain('root.innerHTML = bodyHtml')
     expect(html).toContain("oldScript.hasAttribute('src')")
     expect(html).toContain('window.hermesUI')
+
+    const customShell = buildIuiSandboxShellHtml({
+      frameId: 'iui-custom',
+      dark: true,
+      tokens: { '--accent': '#4d9bff' }
+    })
+    expect(customShell).toContain('"iui-custom"')
+    expect(customShell).toContain('color-scheme:dark')
+    expect(customShell).toContain('--accent:#4d9bff')
   })
 })

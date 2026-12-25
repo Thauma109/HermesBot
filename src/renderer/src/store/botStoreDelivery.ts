@@ -1528,8 +1528,22 @@ export function createBotStoreDeliverySlice(
         const provisional = replaces && replaces !== incoming.id && previousList.find(m => m.id === replaces &&
           m.role === 'bot' && m.accountId === incoming.accountId && !finalizedReplies.has(m))
         const alreadyHydrated = provisional && previousList.some(m => m.id === incoming.id && m.accountId === incoming.accountId)
-        const adoptedList = provisional ? (alreadyHydrated ? previousList.filter(m => m !== provisional)
-          : previousList.map(m => m === provisional ? { ...m, id: incoming.id } : m)) : previousList
+        const provisionalRenderKey = provisional ? (provisional.renderKey ?? provisional.id) : undefined
+        const adoptedList = provisional
+          ? (alreadyHydrated
+              ? previousList
+                  .filter(m => m !== provisional)
+                  .map(m =>
+                    m.id === incoming.id && m.accountId === incoming.accountId && !m.renderKey && provisionalRenderKey && provisionalRenderKey !== incoming.id
+                      ? { ...m, renderKey: provisionalRenderKey }
+                      : m
+                  )
+              : previousList.map(m =>
+                  m === provisional
+                    ? { ...m, id: incoming.id, ...(provisionalRenderKey && provisionalRenderKey !== incoming.id ? { renderKey: provisionalRenderKey } : {}) }
+                    : m
+                ))
+          : previousList
         const list = done ? adoptedList.map(m => m === done
           ? {
             ...m,
