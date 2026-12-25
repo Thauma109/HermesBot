@@ -53,7 +53,7 @@ export function deriveBotLastMessageMeta(messages: readonly ChatMessage[] | unde
   let lastUserCreatedAt: number | undefined
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!
-    if (msg.role === 'user' && !msg.botAuthor && !msg.hermesSteer && msg.delivery !== 'queued') {
+    if (msg.role === 'user' && !msg.systemNotice && !msg.botAuthor && !msg.hermesSteer && msg.delivery !== 'queued') {
       lastUserId = msg.id
       lastUserDelivery = msg.delivery
       lastUserCreatedAt = msg.createdAt

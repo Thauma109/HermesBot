@@ -1,4 +1,4 @@
-import type { HermesBotAuthor, HermesProfileView, HermesRelayRound } from '@shared/ipc'
+import type { HermesBotAuthor, HermesProfileView, HermesRelayRound, HermesSystemNotice } from '@shared/ipc'
 import type {
   AttachmentMeta,
   ConnectionStatus,
@@ -122,6 +122,8 @@ export interface ChatMessage {
   botReplyTo?: { name: string; handle?: string; connection?: string; isBot?: boolean }
   /** Bot-to-bot exchange rendered as one collapsed card. */
   relayRound?: HermesRelayRound
+  /** Hermes-authored system notice, failure boundary, or timeline event. */
+  systemNotice?: HermesSystemNotice
   /** Bot relay author metadata parsed from inter-bot messages. */
   botAuthor?: HermesBotAuthor
   /** The gateway confirmed an active-turn redirect for this user message. */

@@ -13,6 +13,7 @@ import {
 } from 'react'
 import { ChevronDown, ChevronUp, Loader2 } from 'lucide-react'
 import { parseHermesStoredRowId } from '@shared/hermesChatVisibility'
+import { resolveHermesSystemNotice } from '@shared/hermesSystemNotices'
 import type { HermesSessionTimelineEntry } from '@shared/ipc'
 import { getHermesTimelineColor } from '@/components/settings/HermesBubblePreferences'
 import { cn } from '@/lib/cn'
@@ -243,7 +244,7 @@ export function buildLocalTimelineEntries(messages: readonly ChatMessage[]): Tim
   const entries: TimelineRailEntry[] = []
   let lastRowId = 0
   for (const message of messages) {
-    if (message.role !== 'user' || message.botAuthor || !isHermesChatMessage(message)) continue
+    if (message.role !== 'user' || message.botAuthor || resolveHermesSystemNotice(message) || !isHermesChatMessage(message)) continue
     const parsed = parseHermesStoredRowId(message.id)
     const rowId = parsed ?? (lastRowId + 1)
     lastRowId = Math.max(lastRowId, rowId)
@@ -269,7 +270,7 @@ export function selectStableLocalTimelineEntries(
   let same = true
   for (let i = 0; i < messages.length; i += 1) {
     const message = messages[i]!
-    if (message.role !== 'user' || message.botAuthor || !isHermesChatMessage(message)) continue
+    if (message.role !== 'user' || message.botAuthor || resolveHermesSystemNotice(message) || !isHermesChatMessage(message)) continue
     const parsed = parseHermesStoredRowId(message.id)
     const rowId = parsed ?? (lastRowId + 1)
     lastRowId = Math.max(lastRowId, rowId)

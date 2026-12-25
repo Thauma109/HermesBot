@@ -5,7 +5,7 @@ import type { Bot, ChatMediaPart, ChatMessage } from '@/types'
 import { HERMES_PARTIAL_REPLY_TEXT, isSteerDeliveryNotice, isUnsentPrompt, SEND_STILL_PENDING_TEXT } from './delivery'
 import { messageOutboundText } from './hermesMessageText'
 
-type AssistantHistoryRow = Pick<ChatMessage, 'id' | 'text' | 'createdAt' | 'tools' | 'media' | 'hermesSteer' | 'botAuthor' | 'botReplyTo' | 'relayRound'> & {
+type AssistantHistoryRow = Pick<ChatMessage, 'id' | 'text' | 'createdAt' | 'tools' | 'media' | 'hermesSteer' | 'botAuthor' | 'botReplyTo' | 'relayRound' | 'systemNotice'> & {
   role: 'user' | 'assistant'
   submissionId?: string
 }
@@ -25,6 +25,7 @@ export function hermesHistory(data: unknown, botId: string, accountId: string): 
     ...(row.botAuthor ? { botAuthor: row.botAuthor } : {}),
     ...(row.botReplyTo ? { botReplyTo: row.botReplyTo } : {}),
     ...(row.relayRound ? { relayRound: row.relayRound } : {}),
+    ...(row.systemNotice ? { systemNotice: row.systemNotice } : {}),
     ...(row.tools?.length ? { tools: row.tools } : {}),
     ...(row.media?.length ? { media: row.media } : {})
   }))
@@ -303,6 +304,7 @@ function fastUnchangedHydrated(
       !sameBotAuthor(e.botAuthor, h.botAuthor) ||
       !sameHistoryValue(e.botReplyTo, h.botReplyTo) ||
       !sameHistoryValue(e.relayRound, h.relayRound) ||
+      !sameHistoryValue(e.systemNotice, h.systemNotice) ||
       (beforeRequest && beforeRequest !== existing && beforeRequest[offset + j] !== e) ||
       (h.tools?.length ? !sameHistoryValue(e.tools, h.tools) : Boolean(e.tools?.length && h.tools && !sameHistoryValue(e.tools, h.tools))) ||
       prevMediaMerge(e.media, h.media) !== e.media
@@ -314,7 +316,7 @@ function fastUnchangedHydrated(
 }
 
 function ordinaryReply(row: ChatMessage) {
-  return row.role === 'bot' && !row.botAuthor && !row.botReplyTo && row.relayRound?.direction !== 'received'
+  return row.role === 'bot' && !row.systemNotice && !row.botAuthor && !row.botReplyTo && row.relayRound?.direction !== 'received'
 }
 
 type PartialTurnIdentity = { kind: 'active' | 'settled'; sessionId: string; replyId: string }
@@ -332,7 +334,7 @@ function partialTurnIdentity(row: ChatMessage, sessionId?: string): PartialTurnI
 }
 
 function ordinaryUserPrompt(row: ChatMessage) {
-  return row.role === 'user' && !row.hermesSteer && !row.botAuthor && row.delivery !== 'queued' && row.delivery !== 'failed'
+  return row.role === 'user' && !row.systemNotice && !row.hermesSteer && !row.botAuthor && row.delivery !== 'queued' && row.delivery !== 'failed'
 }
 
 function interruptedReplyIds(rows: ChatMessage[], mode: 'active' | 'all' = 'active', sessionId?: string) {
@@ -776,12 +778,14 @@ export function mergeHydratedMessages(
     if (
       (local.botAuthor && !remote.botAuthor) ||
       (local.botReplyTo && !remote.botReplyTo) ||
-      (local.relayRound && !remote.relayRound)
+      (local.relayRound && !remote.relayRound) ||
+      (local.systemNotice && !remote.systemNotice)
     ) {
       const copy = { ...local }
       if (!remote.botAuthor) delete copy.botAuthor
       if (!remote.botReplyTo) delete copy.botReplyTo
       if (!remote.relayRound) delete copy.relayRound
+      if (!remote.systemNotice) delete copy.systemNotice
       baseLocal = copy
     }
     const quotedEcho = matchesQuotedPrompt(local, remote)

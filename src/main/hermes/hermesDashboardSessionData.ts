@@ -744,7 +744,8 @@ export async function markDashboardSessionRead(id: string, sessionId: string, re
     const rows = data.messages ?? data.data
     if (!Array.isArray(rows)) throw new DashboardError('无法确认已读的回复')
     const latest = mapHermesTranscriptMessages(rows, true).findLast(row =>
-      (row.role === 'user' && !row.hermesSteer) || (row.role === 'assistant' && (row.text?.trim() || row.media?.length)))
+      !row.systemNotice &&
+      ((row.role === 'user' && !row.hermesSteer) || (row.role === 'assistant' && (row.text?.trim() || row.media?.length))))
     if (latest?.role !== 'assistant' || latest.id !== replyId) throw new DashboardError('已收到更新的会话内容', 409)
     assertSessionGateway(id, revision)
     return dashboardRequest(base, token, `/api/sessions/${target}`, 'PATCH', {

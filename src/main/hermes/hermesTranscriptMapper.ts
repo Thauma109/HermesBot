@@ -18,6 +18,11 @@ import {
 } from '@shared/hermesChatVisibility'
 import { readHermesSentAttachments } from '@shared/hermesSentAttachments'
 import { delegatedTasks, hermesDelegationOutcome, terminalSubagent } from '@shared/hermesSubagents'
+import {
+  classifyHermesTranscriptNotice,
+  formatHermesSystemPreview,
+  splitLegacyCompactionContent
+} from '@shared/hermesSystemNotices'
 import type {
   HermesBotAuthor,
   HermesDelegationOutcome,
@@ -772,8 +777,9 @@ export function hermesReasoningItem(id: string, summary: string | undefined, fin
   return { id, name: '思考过程', toolType: 'hermes-reasoning', status: finished ? 'completed' : 'running', summary }
 }
 
-const internalDisplayKinds = new Set(['hidden', 'internal_notification', 'model_switch', 'personality_switch',
-  'auto_continue', 'process_complete', 'async_delegation_complete'])
+const internalDisplayKinds = new Set(['hidden', 'internal_notification', 'process_complete', 'async_delegation_complete'])
+
+const standaloneSystemDisplayKinds = new Set(['model_switch', 'personality_switch', 'auto_continue', 'plugin_card'])
 
 const MAX_JSON_OBJECT_CHARS = 512 * 1024
 const MAX_JSON_PARSE_ATTEMPTS = 256
@@ -957,7 +963,10 @@ export function hiddenHermesTranscriptRow(row: Record<string, unknown>, meta = d
 }
 
 export function isHermesTranscriptTurnStart(row: Record<string, unknown>) {
-  if (String(row.role).toLowerCase() !== 'user' || row.display_kind === 'steer' || hiddenHermesTranscriptRow(row)) return false
+  if (row.row_kind === 'compaction') return false
+  if (String(row.role).toLowerCase() !== 'user' || hiddenHermesTranscriptRow(row)) return false
+  const displayKind = typeof row.display_kind === 'string' ? row.display_kind.trim() : ''
+  if (displayKind) return false
   return typeof row.display_content === 'string' || !isHermesLegacySystemPrompt(stripHermesInterfaceNote(contentToText(row.content)))
 }
 
@@ -1107,11 +1116,61 @@ export function mapHermesTranscriptMessages(rawRows: unknown[], hideRawToolData 
     const projected = typeof r.display_content === 'string'
     const content = projected ? r.display_content : r.content
     const role = String(r['role'] ?? '').toLowerCase()
+    const displayKind = typeof r['display_kind'] === 'string' ? r['display_kind'].trim() : ''
+    const rowKind = typeof r['row_kind'] === 'string' ? r['row_kind'].trim() : ''
     const parsedTs = parseTimestampMs(r['timestamp'], -1)
     const createdAt = parsedTs >= 0 ? parsedTs : (lastKnownTs !== undefined ? lastKnownTs + i + 1 : (i + 1) * 1000)
     if (parsedTs >= 0) lastKnownTs = parsedTs
 
-    const id = 'hermes_' + String(r['id'] ?? i)
+    const id = 'hermes_' + String(r['id'] ?? r['row_id'] ?? i)
+    if (rowKind === 'compaction') {
+      const summaryText = contentToText(r['text'] ?? content).trim()
+      const compactedMessages = typeof r['compacted_messages'] === 'number' ? r['compacted_messages'] : undefined
+      const systemNotice = classifyHermesTranscriptNotice({
+        role: 'system',
+        text: summaryText,
+        displayKind: displayKind || undefined,
+        rowKind,
+        compactedMessages,
+        meta
+      })
+      if (systemNotice) {
+        flushActivity()
+        out.push({ id, role: 'assistant', text: systemNotice.body ?? summaryText, createdAt, systemNotice })
+      }
+      continue
+    }
+
+    if (standaloneSystemDisplayKinds.has(displayKind)) {
+      const rawNoticeText = stripHermesInterfaceNote(contentToText(content)).trim()
+      const systemNotice = classifyHermesTranscriptNotice({
+        role,
+        text: rawNoticeText,
+        displayKind,
+        meta
+      })
+      if (systemNotice) {
+        flushActivity()
+        out.push({ id, role: 'assistant', text: systemNotice.body ?? '', createdAt, systemNotice })
+      }
+      continue
+    }
+
+    if (role === 'system') {
+      const rawSystemText = stripHermesInterfaceNote(contentToText(content)).trim()
+      if (!rawSystemText || isHermesLegacySystemPrompt(rawSystemText)) continue
+      const systemNotice = classifyHermesTranscriptNotice({
+        role: 'system',
+        text: rawSystemText,
+        displayKind: displayKind || undefined,
+        meta
+      })
+      if (systemNotice) {
+        flushActivity()
+        out.push({ id, role: 'assistant', text: systemNotice.body ?? rawSystemText, createdAt, systemNotice })
+      }
+      continue
+    }
     if (role === 'tool') {
       pendingAnchor ??= { id, createdAt }
       const callId = String(r['tool_call_id'] ?? `tool_${i}`)
@@ -1198,12 +1257,46 @@ export function mapHermesTranscriptMessages(rawRows: unknown[], hideRawToolData 
 
     if (role === 'user') {
       const structuredAuthor = extractStructuredBotAuthor(r, meta)
-      const raw = stripHermesInterfaceNote(contentToText(content))
+      let raw = stripHermesInterfaceNote(contentToText(content))
+      if (!structuredAuthor && !projected) {
+        const legacyCompaction = splitLegacyCompactionContent(raw)
+        if (legacyCompaction) {
+          flushActivity()
+          out.push({
+            id: legacyCompaction.remainder ? `${id}_compaction` : id,
+            role: 'assistant',
+            text: legacyCompaction.summary,
+            createdAt,
+            systemNotice: {
+              kind: 'compaction',
+              tone: 'neutral',
+              presentation: 'pill',
+              ...(legacyCompaction.summary ? { body: legacyCompaction.summary } : {}),
+              ...(legacyCompaction.compactedMessages !== undefined
+                ? { compactedMessages: legacyCompaction.compactedMessages }
+                : {})
+            }
+          })
+          if (!legacyCompaction.remainder) continue
+          raw = legacyCompaction.remainder
+        }
+      }
+      const untypedUserNotice = !structuredAuthor && !displayKind
+        ? classifyHermesTranscriptNotice({ role: 'user', text: raw, meta })
+        : undefined
+      if (untypedUserNotice && untypedUserNotice.presentation !== 'refused_user') {
+        flushActivity()
+        out.push({ id, role: 'assistant', text: untypedUserNotice.body ?? '', createdAt, systemNotice: untypedUserNotice })
+        continue
+      }
+      const refusedNotice = displayKind === 'content_refused'
+        ? classifyHermesTranscriptNotice({ role: 'user', text: raw, displayKind, meta })
+        : undefined
       // `Message from 🤖 X (@hermes): …` is how the gateway records a bot asking another bot. Keep
       // the asker so its reply can be labelled; a real user message resets it.
       const prefixFromText = parseHermesBotRelayPrefix(raw)
       if (prefixFromText) relayAsk = prefixFromText.author
-      if (!structuredAuthor && !projected && isHermesLegacySystemPrompt(raw)) continue
+      if (!structuredAuthor && !projected && !refusedNotice && isHermesLegacySystemPrompt(raw)) continue
       if (!prefixFromText) relayAsk = undefined
       const isNonHermesPrefix = Boolean(prefixFromText && prefixFromText.author.handle !== 'hermes')
       const stripPrefix = Boolean(prefixFromText && (structuredAuthor || isNonHermesPrefix))
@@ -1254,7 +1347,8 @@ export function mapHermesTranscriptMessages(rawRows: unknown[], hideRawToolData 
         text,
         createdAt,
         ...(typeof r.submission_id === 'string' && r.submission_id ? { submissionId: r.submission_id } : {}),
-        ...(r['display_kind'] === 'steer' ? { hermesSteer: true } : {}),
+        ...(displayKind === 'steer' ? { hermesSteer: true } : {}),
+        ...(refusedNotice ? { systemNotice: refusedNotice } : {}),
         ...(botAuthor ? { botAuthor } : {}),
         ...(media.length ? { media } : {})
       })
@@ -1321,7 +1415,7 @@ export function mapHermesTranscriptMessages(rawRows: unknown[], hideRawToolData 
         }
       }
       const parsedInline = extractInlineDataUrlImages(visibleHermesReplyText(raw.text))
-      const text = parsedInline.text
+      let text = parsedInline.text
       const media: MuseMediaPartView[] = []
       for (const item of parsedInline.media) pushUniqueMedia(media, item)
       for (const path of [...dashboardContentImages(r.display_content), ...dashboardContentImages(r.content)]) {
@@ -1339,6 +1433,32 @@ export function mapHermesTranscriptMessages(rawRows: unknown[], hideRawToolData 
       for (const item of extractStructuredMedia(r, meta)) {
         pushUniqueMedia(media, item)
       }
+      if (!projected && text) {
+        const legacyCompaction = splitLegacyCompactionContent(text)
+        if (legacyCompaction) {
+          out.push({
+            id: legacyCompaction.remainder || media.length ? `${id}_compaction` : id,
+            role: 'assistant',
+            text: legacyCompaction.summary,
+            createdAt,
+            systemNotice: {
+              kind: 'compaction',
+              tone: 'neutral',
+              presentation: 'pill',
+              ...(legacyCompaction.summary ? { body: legacyCompaction.summary } : {}),
+              ...(legacyCompaction.compactedMessages !== undefined
+                ? { compactedMessages: legacyCompaction.compactedMessages }
+                : {})
+            }
+          })
+          if (!legacyCompaction.remainder && media.length === 0) {
+            pendingTools = []
+            pendingAnchor = undefined
+            continue
+          }
+          text = legacyCompaction.remainder
+        }
+      }
       if (!text && media.length === 0) continue
       const answeredRelay = text.trim() ? relayAsk : undefined
       if (answeredRelay) relayAsk = undefined
@@ -1353,11 +1473,20 @@ export function mapHermesTranscriptMessages(rawRows: unknown[], hideRawToolData 
       const relayAuthor = author && !(ownerHint &&
         (ownerHint === author.id || ownerHint === author.handle || ownerHint === author.name))
         ? author : undefined
+      const systemNotice = !relayAuthor && !answeredRelay && media.length === 0
+        ? classifyHermesTranscriptNotice({
+            role: 'assistant',
+            text,
+            displayKind: displayKind || undefined,
+            meta
+          })
+        : undefined
       const message: HermesTranscriptMessage = {
         id: `hermes_${String(r['id'] ?? i)}`,
         role: 'assistant',
         text,
         createdAt,
+        ...(systemNotice ? { systemNotice } : {}),
         ...(relayAuthor ? { botAuthor: relayAuthor } : {}),
         ...(answeredRelay ? { botReplyTo: answeredRelay } : {}),
         ...(pendingTools.length ? { tools: pendingTools } : {}),
@@ -1392,7 +1521,7 @@ export function mapSessionRow(row: Record<string, unknown>): HermesSessionSummar
     ? visibleHermesReplyText(stripHermesInterfaceNote(row.preview))
     : ''
   const formattedPreview = cleanedPreview ? formatHermesBotRelayPreview(cleanedPreview) : { text: '' }
-  const previewText = visibleHermesReplyText(formattedPreview.text).trim()
+  const rawPreviewText = visibleHermesReplyText(formattedPreview.text).trim()
   const botAuthor: HermesBotAuthor | undefined = structuredAuthor
     ? {
         ...structuredAuthor,
@@ -1402,6 +1531,7 @@ export function mapSessionRow(row: Record<string, unknown>): HermesSessionSummar
     : formattedPreview.botAuthor && formattedPreview.botAuthor.handle !== 'hermes'
       ? formattedPreview.botAuthor
       : undefined
+  const previewText = !botAuthor ? (formatHermesSystemPreview(rawPreviewText) ?? rawPreviewText) : rawPreviewText
   const profile = typeof row['profile'] === 'string' && row['profile'].trim() ? row['profile'].trim() : undefined
   return {
     id: String(row['id'] ?? ''),
