@@ -218,22 +218,28 @@ input[type="range"] { accent-color: var(--accent, #1680f3); }
     var bodyHtml = typeof data.bodyHtml === 'string' ? data.bodyHtml : '';
     var fragment = parseHtmlToFragment(bodyHtml);
     var fragmentScripts = Array.prototype.slice.call(fragment.querySelectorAll('script'));
-    var hasExecutableScript = fragmentScripts.some(function(s) {
-      return !s.hasAttribute('src') && isExecutableScriptType(s.getAttribute('type'));
+    var pendingScripts = [];
+    fragmentScripts.forEach(function(oldScript) {
+      if (oldScript.hasAttribute('src')) {
+        oldScript.remove();
+        return;
+      }
+      var typeAttr = oldScript.getAttribute('type');
+      if (!isExecutableScriptType(typeAttr)) return;
+      pendingScripts.push({ type: typeAttr, code: oldScript.textContent || '' });
+      oldScript.remove();
     });
 
-    if (!hasExecutableScript) {
-      fragmentScripts.forEach(function(s) {
-        if (s.hasAttribute('src')) s.remove();
-      });
-      morphChildren(root, fragment);
+    // Morph in-place rather than wiping root.innerHTML so streamed DOM/SVG stays intact
+    // with zero repaint flash while interactive scripts activate cleanly on top.
+    morphChildren(root, fragment);
+
+    if (!pendingScripts.length) {
       ensureResizeObserver();
       postHeight();
       setTimeout(postHeight, 120);
       return;
     }
-
-    root.innerHTML = bodyHtml;
 
     var deferredReady = [];
     var origDocAdd = document.addEventListener.bind(document);
@@ -254,18 +260,11 @@ input[type="range"] { accent-color: var(--accent, #1680f3); }
     };
 
     try {
-      var scripts = Array.prototype.slice.call(root.querySelectorAll('script'));
-      scripts.forEach(function(oldScript) {
-        if (oldScript.hasAttribute('src')) {
-          oldScript.remove();
-          return;
-        }
-        var typeAttr = oldScript.getAttribute('type');
-        if (!isExecutableScriptType(typeAttr)) return;
+      pendingScripts.forEach(function(spec) {
         var nextScript = document.createElement('script');
-        if (typeAttr) nextScript.setAttribute('type', typeAttr);
-        nextScript.textContent = oldScript.textContent || '';
-        oldScript.replaceWith(nextScript);
+        if (spec.type) nextScript.setAttribute('type', spec.type);
+        nextScript.textContent = spec.code;
+        root.appendChild(nextScript);
       });
     } finally {
       document.addEventListener = origDocAdd;

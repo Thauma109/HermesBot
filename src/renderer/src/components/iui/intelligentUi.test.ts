@@ -12,7 +12,10 @@ import { MarkdownPreview, MarkdownText } from '@/components/chat/MarkdownText'
 import { MessageBubble } from '@/components/chat/MessageBubble'
 import { hasIntelligentUiFence } from '@/components/chat/markdownRenderer'
 import { filterActiveDashboardAccounts, IntelligentUiSettings } from '@/components/settings/IntelligentUiSettings'
+import { useBotStore } from '@/store/botStore'
+import { mergeHydratedMessages } from '@/store/historyNormalizers'
 import { usePrefsStore } from '@/store/prefsStore'
+import { chatRowKey } from '@/components/chat/useChatWindow'
 import { evalIuiExpression, parseIuiExpression } from './iuiEval'
 import { extractSafePartialCss, parseStreamingIuiHtml } from './iuiHtmlStream'
 import { parseIuiDocument } from './iuiParser'
@@ -445,6 +448,96 @@ describe('Intelligent UI HTML sandbox escape hatch', () => {
     // Reset clears script-executed state
     handshake.reset()
     expect(handshake.hasExecutedScriptsFor(win)).toBe(false)
+  })
+
+  it('preserves stable chatRowKey across stream-to-final replacesMessageId handoff and history sync so IUI iframes never remount', () => {
+    const prev = useBotStore.getState()
+    const botId = 'bot-iui-handoff'
+    const accountId = 'acc-iui-handoff'
+    useBotStore.setState({
+      bots: [
+        ...prev.bots,
+        {
+          id: botId,
+          name: 'Hermes',
+          emoji: '🤖',
+          description: '',
+          memory: [],
+          notes: '',
+          unread: 0,
+          platformId: 'hermes',
+          groupId: 'g-iui',
+          createdAt: 1,
+          activeAccountId: accountId,
+          accountIds: [accountId],
+          activeSessionId: 'sess-1'
+        }
+      ],
+      accounts: {
+        ...prev.accounts,
+        [accountId]: {
+          id: accountId,
+          platformId: 'hermes',
+          label: 'Hermes',
+          displayName: 'Hermes',
+          handle: '@hermes',
+          status: 'online'
+        }
+      },
+      messages: { ...prev.messages, [botId]: [] }
+    })
+
+    try {
+      const iuiCode = '```iui-html\n<div>Live</div><script>window.x=1</script>\n```'
+      useBotStore.getState().applyMessageDelta('stream_tmp_1', botId, accountId, '```iui-html\n<div>Li', undefined, undefined, 'sess-1')
+      const streamingMsg = useBotStore.getState().messages[botId]?.[0]
+      expect(streamingMsg?.id).toBe('stream_tmp_1')
+      expect(streamingMsg && chatRowKey(streamingMsg)).toBe('stream_tmp_1')
+
+      // Stream ends with canonical gateway ID replacing provisional stream ID
+      useBotStore.getState().receiveMessage({
+        id: 'hermes_42',
+        replacesMessageId: 'stream_tmp_1',
+        conversationId: botId,
+        accountId,
+        sessionId: 'sess-1',
+        text: iuiCode,
+        createdAt: Date.now()
+      })
+      const finalMsg = useBotStore.getState().messages[botId]?.[0]
+      expect(finalMsg?.id).toBe('hermes_42')
+      expect(finalMsg?.renderKey).toBe('stream_tmp_1')
+      expect(finalMsg && chatRowKey(finalMsg)).toBe('stream_tmp_1')
+
+      // Subsequent history hydration returns the stored row without renderKey -> must still keep stable chatRowKey
+      const merged = mergeHydratedMessages(
+        useBotStore.getState().messages[botId] ?? [],
+        [
+          {
+            id: 'hermes_42',
+            botId,
+            accountId,
+            role: 'bot',
+            text: iuiCode,
+            createdAt: finalMsg!.createdAt
+          }
+        ],
+        undefined,
+        true,
+        false,
+        { sessionId: 'sess-1' }
+      )
+      expect(merged[0]?.id).toBe('hermes_42')
+      expect(merged[0]?.renderKey).toBe('stream_tmp_1')
+      expect(merged[0] && chatRowKey(merged[0])).toBe('stream_tmp_1')
+    } finally {
+      useBotStore.setState({
+        bots: prev.bots,
+        accounts: prev.accounts,
+        messages: prev.messages,
+        hermesReplies: prev.hermesReplies
+      })
+    }
   })
 
   it('prevents blank-iframe reload race by gating protocol render on exact ready contentWindow identity', () => {

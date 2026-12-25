@@ -92,8 +92,10 @@ export function mergeIncomingReply(
     : incoming.text && (!prev?.text || !isOmittedPlaceholderText(incoming.text))
       ? incoming.text
       : prev?.text ?? ''
+  const renderKey = prev?.renderKey && prev.renderKey !== incoming.id ? prev.renderKey : undefined
   const message: ChatMessage = {
     id: incoming.id,
+    ...(renderKey ? { renderKey } : {}),
     botId: bot.id,
     accountId: incoming.accountId,
     role: 'bot',

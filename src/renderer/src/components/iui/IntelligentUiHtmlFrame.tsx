@@ -351,7 +351,11 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
   if (!handshakeRef.current) {
     handshakeRef.current = createIuiProtocolHandshake()
   }
-  const prevCodeRef = useRef(code)
+  const normalizedContentKey = useMemo(
+    () => `${parsed.headStyles.trim()}\0${parsed.bodyHtml.trim()}`,
+    [parsed.headStyles, parsed.bodyHtml]
+  )
+  const prevContentKeyRef = useRef(normalizedContentKey)
   const lastPatchAtRef = useRef(0)
   const patchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -379,12 +383,12 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
     setReloadNonce((n) => n + 1)
   }, [clearPendingPatchTimer])
 
-  // Only remount the iframe when code changes *after* user scripts have already executed
-  // (e.g. edited reply), so top-level const/let declarations never collide. During live
-  // streaming no scripts run, so transitioning from streaming -> closed upgrades in-place!
+  // Only remount the iframe when meaningful HTML/CSS/script content changes *after* user
+  // scripts have already executed (e.g. edited reply), so top-level const/let declarations
+  // never collide and trailing whitespace differences from history sync never cause a flash.
   useEffect(() => {
-    if (prevCodeRef.current !== code) {
-      prevCodeRef.current = code
+    if (prevContentKeyRef.current !== normalizedContentKey) {
+      prevContentKeyRef.current = normalizedContentKey
       if (
         useMessageTransport &&
         shouldMountFrame &&
@@ -393,7 +397,7 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
         triggerReload()
       }
     }
-  }, [code, useMessageTransport, shouldMountFrame, triggerReload])
+  }, [normalizedContentKey, useMessageTransport, shouldMountFrame, triggerReload])
 
   const flushMessageToFrame = useCallback(() => {
     if (!useMessageTransport) return
@@ -418,7 +422,7 @@ export const IntelligentUiHtmlFrame = memo(function IntelligentUiHtmlFrame({
       return
     }
 
-    const renderKey = `${nonce}\0${curParsed.headStyles}\0${curParsed.bodyHtml}`
+    const renderKey = `${nonce}\0${curParsed.headStyles.trim()}\0${curParsed.bodyHtml.trim()}`
     handshakeRef.current?.postRenderIfReady(
       win,
       renderKey,

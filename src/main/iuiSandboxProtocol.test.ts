@@ -34,6 +34,7 @@ describe('iuiSandboxProtocol', () => {
     expect(html).toContain('hermes-iui:resize')
     expect(html).toContain('morphChildren')
     expect(html).toContain('morphAttributes')
+    expect(html).not.toContain('root.innerHTML = bodyHtml')
     expect(html).toContain("oldScript.hasAttribute('src')")
     expect(html).toContain('window.hermesUI')
 
