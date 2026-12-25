@@ -48,18 +48,15 @@ describe('SystemNoticeRow UI and transcript integration', () => {
     const zhHtml = renderToStaticMarkup(createElement(SystemNoticeRow, { message: msg, notice }))
     expect(zhHtml).toContain('data-system-notice="failed_turn"')
     expect(zhHtml).toContain('data-system-notice-presentation="card"')
-    expect(zhHtml).toContain('系统提醒')
-    expect(zhHtml).toContain('请求未处理')
     expect(zhHtml).toContain('这条请求未被处理，如需继续执行请重新发送。')
-    expect(zhHtml).toContain('查看技术详情')
-    expect(zhHtml).toContain('HTTP 503: upstream unavailable')
+    expect(zhHtml).toContain('详情')
+    // Technical details stay tucked behind the disclosure toggle by default
+    expect(zhHtml).not.toContain('HTTP 503: upstream unavailable')
 
     usePrefsStore.setState({ locale: 'en' })
     const enHtml = renderToStaticMarkup(createElement(SystemNoticeRow, { message: msg, notice }))
-    expect(enHtml).toContain('System notice')
-    expect(enHtml).toContain('Request not processed')
     expect(enHtml).toContain(HERMES_FAILED_TURN_NOTICE)
-    expect(enHtml).toContain('Technical details')
+    expect(enHtml).toContain('Details')
   })
 
   it('renders model_switch and compaction notices as compact centered pills', () => {
@@ -108,8 +105,7 @@ describe('SystemNoticeRow UI and transcript integration', () => {
     }))
     expect(html).toContain('data-system-notice-presentation="refused_user"')
     expect(html).toContain('Original user ask')
-    expect(html).toContain('安全策略拦截')
-    expect(html).toContain('已移出后续上下文')
+    expect(html).toContain('该消息被模型安全过滤器拦截，已移出后续对话上下文，不会影响你继续提问。')
   })
 
   it('maps protocol-typed and untyped Hermes system rows end-to-end without leaking hidden rows', () => {
