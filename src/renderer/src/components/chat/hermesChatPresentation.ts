@@ -22,7 +22,7 @@ const actionLabels = new Map([
 
 export function isHermesChatMessage(message: ChatMessage): boolean {
   return message.role === 'user' ||
-    Boolean(message.text.trim() || message.media?.length || message.attachments?.length)
+    Boolean(message.systemNotice || message.text.trim() || message.media?.length || message.attachments?.length)
 }
 
 /** Map a lowercase search hit back to UTF-16 offsets in the original DOM text. */
@@ -50,7 +50,7 @@ export function hermesActionLabel(tool: ChatToolCall): string {
 }
 
 export function latestHermesTurn(messages: readonly ChatMessage[] | undefined): ChatMessage | undefined {
-  return messages?.findLast(message => !message.hermesSteer && message.delivery !== 'queued')
+  return messages?.findLast(message => !message.systemNotice && !message.hermesSteer && message.delivery !== 'queued')
 }
 
 export function isHermesPromptSending(messages: readonly ChatMessage[] | undefined): boolean {

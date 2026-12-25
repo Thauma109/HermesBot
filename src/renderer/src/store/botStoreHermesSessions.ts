@@ -1056,12 +1056,12 @@ export function createBotStoreHermesSessionsSlice(
         }
         if (bot.hermesFace && isLatestRead()) {
           const scope = hermesConversationScope({ ...bot, activeSessionId: sessionId })
-          const replyIndex = history.findLastIndex(message => message.role === 'bot' && (message.text.trim() || message.media?.length))
+          const replyIndex = history.findLastIndex(message => message.role === 'bot' && !message.systemNotice && (message.text.trim() || message.media?.length))
           const reply = history[replyIndex]
           const known = get().hermesReplies[scope]
           const historyId = reply?.id ?? ''
           const historyAt = reply?.createdAt ?? 0
-          const latestUserIndex = history.findLastIndex(message => message.role === 'user' && !message.hermesSteer)
+          const latestUserIndex = history.findLastIndex(message => message.role === 'user' && !message.hermesSteer && !message.systemNotice)
           const liveMessages = get().messages[botId] ?? before
           const local = known && (liveMessages.find(message => message.id === known.id) ?? before.find(message => message.id === known.id))
           const sameReply = Boolean(reply && (known?.id === reply.id || local && local.text === reply.text &&

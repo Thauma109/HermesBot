@@ -12,6 +12,7 @@ import {
   Square,
   X
 } from 'lucide-react'
+import { resolveHermesSystemNotice } from '@shared/hermesSystemNotices'
 import { PaneHeader } from '@/components/layout/PaneHeader'
 import { getHermesBubbleStyle, getHermesComposerStyle } from '@/components/settings/HermesBubblePreferences'
 import { ArkComposeNewSvg, ArkSideChatSvg } from '@/components/ui/ArkGlyphs'
@@ -28,6 +29,7 @@ import { hermesActionLabel } from './hermesChatPresentation'
 import { MarkdownText } from './MarkdownText'
 import { StreamingRevealViewport, useSmoothStreamText } from './StreamingTextReveal'
 import { stabilizeStreamingMarkdown } from './streamingReveal'
+import { SystemNoticeRow } from './SystemNoticeRow'
 import { TypingIndicator } from './TypingIndicator'
 
 export const INSERT_COMPOSER_TEXT_EVENT = 'hermes-bot:insert-composer-text'
@@ -396,8 +398,28 @@ export const SideChatPane = memo(function SideChatPane() {
             )}
           </div>
         ) : (
-          messages.map((msg, idx) =>
-            msg.role === 'user' ? (
+          messages.map((msg, idx) => {
+            const sideRole = msg.role === 'user' ? 'user' : 'bot'
+            const systemNotice = resolveHermesSystemNotice({ role: sideRole, text: msg.text })
+            if (systemNotice) {
+              return (
+                <div key={msg.id} className="group/msg">
+                  <SystemNoticeRow
+                    message={{
+                      id: msg.id,
+                      botId: botId ?? '',
+                      accountId: accountId ?? '',
+                      role: sideRole,
+                      text: msg.text,
+                      createdAt: msg.createdAt,
+                      systemNotice
+                    }}
+                    notice={systemNotice}
+                  />
+                </div>
+              )
+            }
+            return msg.role === 'user' ? (
               <div key={msg.id} className="flex justify-end">
                 <div
                   className={cn(
@@ -418,7 +440,7 @@ export const SideChatPane = memo(function SideChatPane() {
                 onInsertToMain={handleInsertToMain}
               />
             )
-          )
+          })
         )}
 
         {bot && waitingLabel && (

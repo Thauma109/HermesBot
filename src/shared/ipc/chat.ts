@@ -1,8 +1,9 @@
 import type { HermesBotAuthor } from '../hermesChatVisibility'
 import type { HermesReasoningEffort } from '../hermesSettings'
+import type { HermesSystemNotice } from '../hermesSystemNotices'
 import type { HermesProviderQuota } from './admin'
 
-export type { HermesBotAuthor }
+export type { HermesBotAuthor, HermesSystemNotice }
 
 export type AttachmentDownloadResult = { url: string; state: 'completed' | 'cancelled' | 'interrupted' }
 
@@ -160,6 +161,8 @@ export interface HermesTranscriptMessage {
   botReplyTo?: HermesBotAuthor
   /** Present when the row belongs to a bot-to-bot exchange that renders as one card. */
   relayRound?: HermesRelayRound
+  /** Present when the row is a Hermes-authored system notice, failure boundary, or timeline event. */
+  systemNotice?: HermesSystemNotice
   tools?: MuseToolCallView[]
   media?: MuseMediaPartView[]
 }

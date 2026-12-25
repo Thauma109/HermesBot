@@ -1,6 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowDown, Check, CheckCircle2, ChevronDown, ChevronUp, Circle, ListTodo, Loader2 } from 'lucide-react'
 import { parseHermesStoredRowId } from '@shared/hermesChatVisibility'
+import { resolveHermesSystemNotice } from '@shared/hermesSystemNotices'
 import type { HermesTodoItem } from '@shared/ipc'
 import { PANE_RESIZE_EVENT } from '@/components/layout/AppShell'
 import { cn } from '@/lib/cn'
@@ -17,6 +18,7 @@ import {
 import { getHermesBubbleStyle } from '@/components/settings/HermesBubblePreferences'
 import { RelayRoundCard } from './RelayRoundCard'
 import { MessageBubble } from './MessageBubble'
+import { SystemNoticeRow } from './SystemNoticeRow'
 import { SelectionSideChatPopover } from './SelectionSideChatPopover'
 import { ChatDownloadMessage, ChatDownloadsProvider } from './chatDownloads'
 import { HERMES_COMPACTING_LABEL, chatSearchOffsets, hermesActivityLabel, isHermesChatMessage, latestHermesTurn } from './hermesChatPresentation'
@@ -138,6 +140,7 @@ function findTextMatchRange(root: ParentNode, query: string): Range | null {
 
 export function sameRun(a: ChatMessage | undefined, b: ChatMessage | undefined): boolean {
   if (!a || !b) return false
+  if (resolveHermesSystemNotice(a) || resolveHermesSystemNotice(b)) return false
   const aAuthor = a.botAuthor ? `${a.botAuthor.isBot ? '1' : '0'}:${a.botAuthor.id ?? a.botAuthor.name}` : undefined
   const bAuthor = b.botAuthor ? `${b.botAuthor.isBot ? '1' : '0'}:${b.botAuthor.id ?? b.botAuthor.name}` : undefined
   return (
@@ -789,7 +792,7 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
     } else if (!stickToBottom.current && old.lastKey && old.lastKey !== lastKey) {
       const previousTail = messages.findLastIndex(message => chatRowKey(message) === old.lastKey)
       if (previousTail >= 0) {
-        const replyIds = messages.slice(previousTail + 1).filter(message => message.role === 'bot').map(message => message.id)
+        const replyIds = messages.slice(previousTail + 1).filter(message => message.role === 'bot' && !resolveHermesSystemNotice(message)).map(message => message.id)
         if (replyIds.length) {
           const appended = replyIds.filter(id => !unseenIdsRef.current.includes(id))
           if (appended.length) unseenIdsRef.current = [...unseenIdsRef.current, ...appended]
@@ -1036,12 +1039,15 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
             const newDay = !prev || !isSameDay(prev.createdAt, message.createdAt)
             const isFirstInRun = !sameRun(prev, message)
             const isLastInRun = !sameRun(row.tailMessage, next)
-            const isBotOrRelay = message.role === 'bot' || Boolean(message.botAuthor)
+            const systemNotice = row.bubble ? resolveHermesSystemNotice(row.bubble) : undefined
+            const isBotOrRelay = message.role === 'bot' || Boolean(message.botAuthor) || Boolean(systemNotice)
+            const canHideMessage = message.delivery !== 'queued' && message.delivery !== 'sending' && message.delivery !== 'accepted' &&
+              (message.id.startsWith('hermes_') || message.delivery === 'failed')
 
             return (
               <li key={chatRowKey(message)} ref={rowRef} data-transcript-row={chatRowKey(message)} data-message-id={message.id} tabIndex={-1}
                 style={gap ? { marginTop: gap } : undefined}
-                data-face-bubble={palette === 'face' && message.role === 'user' && !message.botAuthor && message.delivery !== 'failed' ? '' : undefined}
+                data-face-bubble={palette === 'face' && message.role === 'user' && !message.botAuthor && !systemNotice && message.delivery !== 'failed' ? '' : undefined}
                 className="flow-root shrink-0">
                 {!isAroundMode && compressionIndex === index && compressionNotice}
                 {newDay && (
@@ -1058,7 +1064,13 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
                       {isHermesChatMessage(message) && (
                         <ChatDownloadMessage.Provider value={JSON.stringify([message.accountId, chatRowKey(message)])}>
                           {row.relayRounds && <RelayRoundCard rounds={row.relayRounds} botId={message.botId} />}
-                          {row.bubble && (
+                          {row.bubble && (systemNotice ? (
+                            <SystemNoticeRow
+                              message={row.bubble}
+                              notice={systemNotice}
+                              onHide={canHideMessage ? hideInConversation : undefined}
+                            />
+                          ) : (
                             <MessageBubble
                                 message={row.bubble}
                                 botPlatform={bot.platformId}
@@ -1092,11 +1104,9 @@ function Transcript({ bot, messages: allMessages, accounts, typing, gatewayTurn,
                                   latestTurn &&
                                   (latestTurn === message || latestTurn.id === message.id)
                                 )}
-                                onHide={message.delivery !== 'queued' && message.delivery !== 'sending' && message.delivery !== 'accepted' &&
-                                  (message.id.startsWith('hermes_') || message.delivery === 'failed')
-                                  ? hideInConversation : undefined}
+                                onHide={canHideMessage ? hideInConversation : undefined}
                               />
-                          )}
+                          ))}
                         </ChatDownloadMessage.Provider>
                       )}
                     </div>
