@@ -1,5 +1,6 @@
 # AGENTS.md
 
+Profile: own-service
 Hermes Bot is an Electron desktop client for Hermes Agent (Electron + electron-vite + React + TypeScript + Tailwind + Zustand + Vitest, Node `>=22.19.0`; remote environment setup in `.agents/environment.json`).
 
 ## Repository Map (ignore `node_modules/`, `out/`, `release/`)
@@ -29,3 +30,4 @@ npm run verify:local         # Local verification script
 - Run affected tests and `npm run typecheck` before finishing; report verified vs unverified scope clearly.
 - Keep edits narrow and context lean: locate symbols before reading files, summarize failing output instead of dumping full logs, and suggest `/compact` or a fresh session on long threads.
 - Never run `git push`, tag, or publish releases without explicit user approval.
+- Before committing or opening a PR, run `ship-gate` (fresh-context blind review + deterministic checks + local commit; push only after explicit approval).
