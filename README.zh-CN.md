@@ -18,12 +18,15 @@
 **Hermes Bot** 是一款本地优先、轻快克制的 **Hermes Agent** macOS 桌面客户端。它围绕多 Bot 侧栏切换、流畅对话与常用网关配置打磨体验，刻意保持轻量，不堆叠会话分支树等重度工程化视图。
 
 <p align="center">
-  <img src="docs/screenshots/chat-dark-zh.png" alt="Hermes Bot — 暗色模式（中文界面）" width="100%" />
+  <img src="docs/assets/demo-preview.gif" alt="Hermes Bot — 多 Bot 侧栏、Side Chat（⌘L）与 Hybrid IUI 实时流式交互演示" width="100%" />
 </p>
 
 <details>
-  <summary><strong>查看更多截图（浅色英文界面 · 42 种原创纯色 Bot 造型）</strong></summary>
+  <summary><strong>查看更多截图（浅色 / 暗色界面 · 42 种原创纯色 Bot 造型）</strong></summary>
   <br />
+  <p align="center">
+    <img src="docs/screenshots/chat-dark-zh.png" alt="Hermes Bot — 暗色模式（中文界面）" width="100%" />
+  </p>
   <p align="center">
     <img src="docs/screenshots/chat-light-en.png" alt="Hermes Bot — 浅色模式（英文界面）" width="100%" />
   </p>
@@ -36,7 +39,7 @@
 
 - **为日常轻量用户设计**：接入 Hermes Dashboard（或 API Server）即可在清爽的三栏界面里和所有 Bot 对话。
 - **多 Bot 侧栏与原创造型**：Dashboard 登录自动同步网关下可见的全部 Bot 及分组，并定期发现新 Bot；内置 42 种原创纯色造型、11 套配色与独立黑白眼色，支持指针跟随与系统「减弱动态效果」。
-- **稳健的流式聊天体验**：支持平滑流式文本渐显、断流自动续收、划词追问与分栏 **Side Chat（`⌘L`）**、**Hybrid Intelligent UI（IUI）** 内嵌交互组件（原生 JSX + 沙箱 HTML）、右侧工具进度追踪、内联审批与提问卡片、回复中追加（Steer）/ 排队 / 停止并发送、1:1 极简侧边时间线、Markdown + LaTeX、内嵌图片与文件预览。
+- **稳健的流式聊天体验**：支持平滑流式文本渐显、断流自动续收、划词追问与分栏 **Side Chat（`⌘L`）**、**Hybrid Intelligent UI（IUI）** 内嵌交互组件（原生 JSX + 原地流式 DOM morphing 沙箱 HTML）、独立 Hermes 系统通知卡片、右侧工具进度追踪、内联审批与提问卡片、回复中追加（Steer）/ 排队 / 停止并发送、1:1 极简侧边时间线、Markdown + LaTeX、内嵌图片与文件预览。
 - **多 Bot 群聊**：侧栏直接查看和参与 Hermes Agent 多 Bot 群聊，支持成员管理与历史消息加载。
 - **常用网关配置一站管理**：切换会话模型、默认/辅助模型与推理强度，管理供应商、回退链、模型别名、Skills、工具集、MCP、消息渠道、定时任务、记忆/人格与工作区文件。
 - **完整中英文双语界面**：首次启动自动跟随 macOS 系统语言，可随时在「设置」中切换。

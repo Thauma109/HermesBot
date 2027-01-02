@@ -18,12 +18,15 @@
 **Hermes Bot** is a fast, local-first macOS desktop client designed for everyday **Hermes Agent** users. It focuses on a clean multi-bot sidebar, responsive streaming chat, and practical gateway controls — intentionally keeping the interface calm and lightweight instead of crowding it with heavy engineering views like session branch trees.
 
 <p align="center">
-  <img src="docs/screenshots/chat-light-en.png" alt="Hermes Bot — Light Mode (English)" width="100%" />
+  <img src="docs/assets/demo-preview.gif" alt="Hermes Bot — Multi-Bot Sidebar, Side Chat (⌘L), and Live Hybrid IUI" width="100%" />
 </p>
 
 <details>
-  <summary><strong>More screenshots (Dark Mode · Chinese UI · 42 Original Bot Silhouettes)</strong></summary>
+  <summary><strong>More screenshots (Light &amp; Dark UI · 42 Original Bot Silhouettes)</strong></summary>
   <br />
+  <p align="center">
+    <img src="docs/screenshots/chat-light-en.png" alt="Hermes Bot — Light Mode (English)" width="100%" />
+  </p>
   <p align="center">
     <img src="docs/screenshots/chat-dark-zh.png" alt="Hermes Bot — Dark Mode (Chinese)" width="100%" />
   </p>
@@ -36,7 +39,7 @@
 
 - **Built for lightweight daily use**: Connect once to your Hermes Dashboard (or API Server) and chat across all your bots in a focused three-column layout.
 - **Multi-bot sidebar with expressive avatars**: Auto-syncs every visible profile and sidebar section from your Hermes Dashboard, discovers new bots automatically, and lets you pick from 42 original pure-color bot silhouettes, 11 palettes, and independent eye colors (respects macOS *Reduce Motion*).
-- **Clean, dependable chat**: Smooth streaming replies with automatic reconnect recovery, split **Side Chat (`⌘L`)** & text-selection follow-ups, **Hybrid Intelligent UI (IUI)** inline widgets (native JSX + sandboxed HTML), side tool-progress rail, inline approval & clarify cards, Steer / Queue / Stop-and-Send while busy, minimal 1:1 side timeline, Markdown + LaTeX rendering, inline images, and file/attachment previews.
+- **Clean, dependable chat**: Smooth streaming replies with automatic reconnect recovery, split **Side Chat (`⌘L`)** & text-selection follow-ups, **Hybrid Intelligent UI (IUI)** inline widgets (native JSX + live in-place DOM-morphing HTML sandboxes), dedicated Hermes system notice UI, side tool-progress rail, inline approval & clarify cards, Steer / Queue / Stop-and-Send while busy, minimal 1:1 side timeline, Markdown + LaTeX rendering, inline images, and file/attachment previews.
 - **Multi-bot group chats**: View and chat in Hermes Agent multi-bot rooms directly from the sidebar, with member management and history loading.
 - **Practical gateway management**: Switch session or default/auxiliary models and reasoning effort, configure providers, fallback chains, model aliases, Skills, toolsets, MCP servers, messaging channels, scheduled tasks, memory/persona files, and workspace files.
 - **Full English & Chinese UI**: Automatically follows your macOS language on first launch and can be switched anytime in **Settings**.

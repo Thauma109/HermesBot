@@ -3,6 +3,20 @@
 All notable changes to **Hermes Bot** are documented in this file.
 Older pre-fork entries below cover upstream BotArk/BotHub releases.
 
+## [0.3.0] - 2027-01-02
+
+### Added
+
+- **Live in-place DOM morphing for Hybrid Intelligent UI (IUI)** (#32): Stream `iui-html` sandboxed widgets incrementally via `hermes-iui:stream-patch` without reloading iframes or flashing white, activating inline scripts cleanly in-place once the code fence closes.
+- **Dedicated Hermes system notice UI** (#33): Distinguish Hermes-authored system notices, failure boundaries, and timeline events from regular assistant turns across transcripts, Side Chat, and the side timeline rail, rendering dedicated system rows.
+- **Open-source documentation & visual showcase** (#30): Standardized MIT license and third-party notices, added repository social preview, and refreshed the bilingual READMEs (with an animated walkthrough preview added in this release).
+
+### Fixed
+
+- **Large attachment uploads & connection resilience** (#28): Hardened large attachment uploads, WebSocket keepalive handling, and heartbeat recovery against transient disconnects.
+- **Sidebar latest chat preview accuracy** (#29): Prevented gateway opener previews from overwriting a Bot's latest active chat preview.
+- **Completed todo progress bar cleanup** (#31): Kept previously completed todo progress bars hidden when starting a new turn.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added
